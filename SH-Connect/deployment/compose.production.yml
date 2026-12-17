@@ -1,0 +1,87 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: voxa
+      POSTGRES_USER: voxa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U voxa -d voxa']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - ../database/migrations/002_status_audience_and_media.sql:/migration.sql:ro
+    command: [psql, -h, postgres, -U, voxa, -d, voxa, -v, ON_ERROR_STOP=1, -f, /migration.sql]
+
+  backend:
+    image: ${VOXA_BACKEND_IMAGE:?Set VOXA_BACKEND_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    env_file: .env.backend
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://voxa:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/voxa
+      REDIS_URL: redis://redis:6379
+      API_BASE_URL: https://${VOXA_DOMAIN:?Set VOXA_DOMAIN}
+      WEBSOCKET_URL: wss://${VOXA_DOMAIN:?Set VOXA_DOMAIN}
+      ALLOWED_ORIGINS: https://${VOXA_DOMAIN:?Set VOXA_DOMAIN}
+    volumes:
+      - backend_data:/app/var
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      VOXA_DOMAIN: ${VOXA_DOMAIN:?Set VOXA_DOMAIN}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy_data:/data
+      - proxy_config:/config
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_data:
+  proxy_data:
+  proxy_config:

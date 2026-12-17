@@ -1,0 +1,187 @@
+import express from 'express';
+import multer from 'multer';
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
+import { pool } from '../db/pool.js';
+import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
+
+export const statusRouter = express.Router();
+statusRouter.use('/status', requireAuth);
+
+// Old statuses keep their existing privacy rules. New statuses keep their audience at publication.
+const statusVisible = `s.expires_at > NOW()
+ AND NOT EXISTS (SELECT 1 FROM blocked_users b
+   WHERE (b.blocker_user_id = s.user_id AND b.blocked_user_id = $1)
+      OR (b.blocker_user_id = $1 AND b.blocked_user_id = s.user_id))
+ AND (s.user_id = $1 OR $1 = ANY(s.audience_user_ids) OR (s.audience_user_ids IS NULL AND (
+   (COALESCE(ups.status_scope, 'contacts') IN ('contacts', 'except')
+     AND EXISTS (SELECT 1 FROM user_contacts uc WHERE uc.owner_user_id = s.user_id AND uc.contact_user_id = $1)
+     AND (COALESCE(ups.status_scope, 'contacts') <> 'except' OR NOT EXISTS (
+       SELECT 1 FROM privacy_contact_exceptions ex WHERE ex.user_id = s.user_id AND ex.rule_type = 'status' AND ex.mode = 'exclude' AND ex.target_user_id = $1)))
+   OR (ups.status_scope = 'only_with' AND EXISTS (
+       SELECT 1 FROM privacy_contact_exceptions inc WHERE inc.user_id = s.user_id AND inc.rule_type = 'status' AND inc.mode = 'include' AND inc.target_user_id = $1)))))`;
+const statusUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 3, fieldSize: 4096 } });
+const statusAudienceSchema = z.object({ scope: z.enum(['contacts', 'except', 'only_with']), ids: z.array(z.string().uuid()).max(100) });
+
+async function readStatusAudience(client: PoolClient, userId: string) {
+  const pref = await client.query<{ status_scope: 'contacts' | 'except' | 'only_with' }>(
+    'SELECT status_scope FROM user_privacy_settings WHERE user_id=$1', [userId]);
+  const scope = pref.rows[0]?.status_scope ?? 'contacts';
+  const contacts = await client.query<{ id: string; name: string; selected: boolean }>(`SELECT DISTINCT ON (uc.contact_user_id)
+    uc.contact_user_id AS id, uc.saved_name AS name, EXISTS (SELECT 1 FROM privacy_contact_exceptions e
+      WHERE e.user_id=$1 AND e.rule_type='status' AND e.target_user_id=uc.contact_user_id AND e.mode=$2) AS selected
+    FROM user_contacts uc WHERE uc.owner_user_id=$1 AND uc.contact_user_id IS NOT NULL AND uc.contact_user_id<>$1
+      AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_user_id=$1 AND b.blocked_user_id=uc.contact_user_id)
+         OR (b.blocked_user_id=$1 AND b.blocker_user_id=uc.contact_user_id))
+    ORDER BY uc.contact_user_id, uc.saved_name`, [userId, scope === 'only_with' ? 'include' : 'exclude']);
+  const selectedIds = scope === 'contacts' ? [] : contacts.rows.filter(c => c.selected).map(c => c.id);
+  const recipientIds = contacts.rows.filter(c => scope === 'contacts' || (scope === 'except' ? !c.selected : c.selected)).map(c => c.id);
+  return {scope, selectedIds, recipientIds, contacts: contacts.rows.map(({id,name}) => ({id,name}))};
+}
+
+statusRouter.get('/status/audience', async (req: AuthenticatedRequest, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const {scope, selectedIds, contacts} = await readStatusAudience(client, req.auth!.userId);
+    await client.query('COMMIT');
+    res.json({scope, ids:selectedIds, contacts});
+  } catch {
+    await client.query('ROLLBACK');
+    res.status(500).json({message:'Could not load status privacy.'});
+  } finally { client.release(); }
+});
+
+statusRouter.put('/status/audience', async (req: AuthenticatedRequest, res) => {
+  const parsed = statusAudienceSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({message:'Invalid status audience.'}); return; }
+  const {scope, ids} = parsed.data;
+  const selected = scope === 'contacts' ? [] : [...new Set(ids)].sort();
+  const userId = req.auth!.userId;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const current = await readStatusAudience(client, userId);
+    const allowed = new Set(current.contacts.map(c => c.id));
+    if ((scope === 'only_with' && !selected.length) || selected.some(id => !allowed.has(id))) {
+      await client.query('ROLLBACK');
+      res.status(400).json({message:'Select eligible contacts for this audience.'}); return;
+    }
+    await client.query(`INSERT INTO user_privacy_settings (user_id,status_scope) VALUES ($1,$2)
+      ON CONFLICT (user_id) DO UPDATE SET status_scope=excluded.status_scope`, [userId,scope]);
+    await client.query(`DELETE FROM privacy_contact_exceptions WHERE user_id=$1 AND rule_type='status'`, [userId]);
+    await client.query(`INSERT INTO privacy_contact_exceptions (user_id,rule_type,target_user_id,mode)
+      SELECT $1,'status',id,$3 FROM unnest($2::uuid[]) AS selected(id)`, [userId,selected,scope==='only_with'?'include':'exclude']);
+    await client.query('COMMIT');
+    res.json({scope,ids:selected,contacts:current.contacts});
+  } catch {
+    await client.query('ROLLBACK');
+    res.status(500).json({message:'Could not save status privacy.'});
+  } finally { client.release(); }
+});
+
+function statusMime(bytes: Buffer) {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length > 12 && bytes.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  return null;
+}
+
+statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
+  const viewerId = req.auth!.userId;
+  const rows = await pool.query(
+    `SELECT s.id, s.user_id AS "userId", p.full_name AS "authorName",
+            p.avatar_url AS "authorAvatar", s.media_type AS "mediaType",
+            s.text_content AS "textContent", CASE WHEN s.status_media_mime IS NOT NULL
+              THEN '/api/v1/status/' || s.id || '/media' ELSE s.media_url END AS "mediaUrl",
+            s.background_color AS "backgroundColor", s.created_at AS "createdAt",
+            s.expires_at AS "expiresAt",
+            (SELECT COUNT(*)::int FROM status_viewers sv WHERE sv.status_id = s.id) AS "viewCount"
+     FROM status_updates s
+     JOIN user_profiles p ON p.user_id = s.user_id
+     LEFT JOIN user_privacy_settings ups ON ups.user_id = s.user_id
+     WHERE ${statusVisible}
+     ORDER BY s.created_at DESC`,
+    [viewerId]
+  );
+  res.json({ statuses: rows.rows });
+});
+
+statusRouter.post('/status', (req, res, next) => {
+  statusUpload.single('file')(req, res, (error) => {
+    if (error) { res.status(400).json({ message: 'Choose a supported file up to 20 MB.' }); return; }
+    next();
+  });
+}, async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    mediaType: z.enum(['text', 'image', 'video']),
+    textContent: z.string().trim().max(700).optional(),
+    backgroundColor: z.string().regex(/^#[a-f0-9]{6}$/i).optional(),
+    expectedAudience: z.string().max(4096).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: 'Invalid status payload.' });
+    return;
+  }
+  const d = parsed.data;
+  const bytes = req.file?.buffer;
+  const mime = bytes && statusMime(bytes);
+  if (d.mediaType === 'text' ? (!d.textContent || bytes) :
+      !mime?.startsWith(d.mediaType === 'image' ? 'image/' : 'video/')) {
+    res.status(400).json({ message: 'Choose a JPEG, PNG, WebP or MP4, or enter a text status.' }); return;
+  }
+  const userId = req.auth!.userId;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const audience = await readStatusAudience(client, userId);
+    const fingerprint = JSON.stringify([audience.scope, audience.selectedIds]);
+    if ((d.expectedAudience && d.expectedAudience !== fingerprint) || (d.mediaType !== 'text' && !d.expectedAudience) ||
+        (audience.scope === 'only_with' && !audience.recipientIds.length)) {
+      await client.query('ROLLBACK');
+      res.status(409).json({ message: 'Confirm the current status audience before publishing.' }); return;
+    }
+    const inserted = await client.query(
+      `INSERT INTO status_updates (user_id, media_type, text_content, background_color, audience_user_ids, status_media_bytes, status_media_mime)
+       VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7) RETURNING id`,
+      [userId, d.mediaType, d.textContent || null, d.backgroundColor || null, audience.recipientIds, bytes ?? null, mime ?? null]
+    );
+    await client.query('COMMIT');
+    res.status(201).json(inserted.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ message: 'Could not save your status.' });
+  } finally { client.release(); }
+});
+
+statusRouter.get('/status/:id/media', async (req: AuthenticatedRequest, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) { res.sendStatus(404); return; }
+  const result = await pool.query<{ bytes: Buffer; mime: string }>(`SELECT s.status_media_bytes AS bytes, s.status_media_mime AS mime
+    FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id = s.user_id
+    WHERE s.id = $2 AND s.status_media_mime IS NOT NULL AND ${statusVisible}`, [req.auth!.userId, id.data]);
+  const media = result.rows[0];
+  if (!media) { res.sendStatus(404); return; }
+  res.set('Cache-Control', 'private, no-store').type(media.mime);
+  const range = req.range(media.bytes.length);
+  if (range === -1) {
+    res.set('Content-Range', `bytes */${media.bytes.length}`).sendStatus(416);
+  } else if (range && typeof range !== 'number' && range.type === 'bytes' && range.length === 1) {
+    const [{start,end}] = range;
+    res.set('Accept-Ranges', 'bytes').set('Content-Range', `bytes ${start}-${end}/${media.bytes.length}`)
+      .status(206).send(media.bytes.subarray(start,end+1));
+  } else {
+    res.set('Accept-Ranges', 'bytes').send(media.bytes);
+  }
+});
+
+statusRouter.delete('/status/:id', async (req: AuthenticatedRequest, res) => {
+  await pool.query(`DELETE FROM status_updates WHERE id = $1 AND user_id = $2`, [
+    req.params.id,
+    req.auth!.userId,
+  ]);
+  res.json({ deleted: true });
+});
+

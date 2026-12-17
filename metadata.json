@@ -1,0 +1,8 @@
+{
+  "name": "VOXA",
+  "description": "VOXA — Business & Personal Messaging Android Application with WhatsApp OTP authentication, WebRTC calling, 1,000-member groups, and unlimited business broadcasts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

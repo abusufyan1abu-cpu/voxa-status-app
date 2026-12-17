@@ -1,0 +1,150 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { RefreshCw, Search, UserPlus } from 'lucide-react-native';
+import { useAppTheme } from '@/context/ThemeContext';
+import { syncDeviceContacts } from '@/services/contactsService';
+import { apiRequest } from '@/services/apiClient';
+import { Conversation, SyncedContact } from '@/types/models';
+
+interface Props {
+  navigation: {
+    navigate: (screen: string, params?: Record<string, unknown>) => void;
+  };
+}
+
+export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
+  const { theme } = useAppTheme();
+  const [registered, setRegistered] = useState<SyncedContact[]>([]);
+  const [unregistered, setUnregistered] = useState<SyncedContact[]>([]);
+  const [permissionGranted, setPermissionGranted] = useState(true);
+  const [query, setQuery] = useState('');
+
+  const handleSync = async () => {
+    try {
+      const res = await syncDeviceContacts('US');
+      setPermissionGranted(res.permissionGranted);
+      setRegistered(res.registered);
+      setUnregistered(res.unregistered);
+    } catch (err) {
+      Alert.alert('Contact Sync', (err as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    handleSync();
+  }, []);
+
+  const handleStartChat = async (contact: SyncedContact) => {
+    if (!contact.registeredUserId) return;
+    try {
+      const res = await apiRequest<{ conversation: Conversation }>('/api/v1/conversations/direct', {
+        method: 'POST',
+        body: JSON.stringify({ peerUserId: contact.registeredUserId }),
+      });
+      navigation.navigate('PersonalChat', { conversation: res.conversation });
+    } catch (err) {
+      Alert.alert('Start Chat', (err as Error).message);
+    }
+  };
+
+  const handleInvite = async (contact: SyncedContact) => {
+    await Share.share({
+      message: `Join me on VOXA for secure personal and business messaging (${contact.phoneE164}).`,
+    });
+  };
+
+  const filteredRegistered = registered.filter(
+    (c) =>
+      c.savedName.toLowerCase().includes(query.toLowerCase()) ||
+      (c.username || '').toLowerCase().includes(query.toLowerCase())
+  );
+
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <View style={[styles.toolbar, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+        <View style={[styles.searchBox, { backgroundColor: theme.colors.surfaceSecondary }]}>
+          <Search size={18} color={theme.colors.textMuted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search contacts..."
+            placeholderTextColor={theme.colors.textMuted}
+            style={{ flex: 1, color: theme.colors.textPrimary }}
+          />
+        </View>
+        <TouchableOpacity onPress={handleSync} style={[styles.refreshBtn, { backgroundColor: theme.colors.emerald }]}>
+          <RefreshCw size={18} color="#FFFFFF" />
+        </TouchableOpacity>
+      </View>
+
+      {!permissionGranted && (
+        <View style={[styles.notice, { backgroundColor: theme.colors.surface, borderColor: theme.colors.warning }]}>
+          <Text style={{ color: theme.colors.textPrimary, fontWeight: '700' }}>
+            Contacts Permission Denied
+          </Text>
+          <Text style={{ color: theme.colors.textSecondary, marginTop: 4 }}>
+            VOXA remains fully usable. Grant Android Contacts permission anytime to discover
+            registered colleagues automatically.
+          </Text>
+        </View>
+      )}
+
+      <FlatList
+        data={[
+          ...filteredRegistered.map((c) => ({ ...c, section: 'registered' as const })),
+          ...unregistered.slice(0, 20).map((c) => ({ ...c, section: 'unregistered' as const })),
+        ]}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item }) => (
+          <TouchableOpacity
+            onPress={() => (item.isRegistered ? handleStartChat(item) : handleInvite(item))}
+            style={[styles.row, { borderBottomColor: theme.colors.border }]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 16, fontWeight: '600' }}>
+                {item.savedName}
+              </Text>
+              <Text style={{ color: theme.colors.textMuted, fontSize: 13 }}>
+                {item.isRegistered ? `@${item.username}` : item.phoneE164}
+              </Text>
+            </View>
+            {item.isRegistered ? (
+              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>Chat</Text>
+            ) : (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <UserPlus size={16} color={theme.colors.navy} />
+                <Text style={{ color: theme.colors.navy, fontWeight: '600' }}>Invite</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
+      />
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  toolbar: { flexDirection: 'row', padding: 12, gap: 8, borderBottomWidth: 1 },
+  searchBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    height: 44,
+    borderRadius: 10,
+    gap: 8,
+  },
+  refreshBtn: { width: 44, height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  notice: { margin: 14, padding: 14, borderWidth: 1, borderRadius: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1 },
+});

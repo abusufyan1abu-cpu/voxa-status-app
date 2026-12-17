@@ -1,0 +1,6 @@
+{$VOXA_DOMAIN} {
+    request_body {
+        max_size 55MB
+    }
+    reverse_proxy backend:4000
+}

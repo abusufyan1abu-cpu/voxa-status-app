@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+import express from 'express';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+
+test('status text, photo and video enforce the publication audience and media access', async t => {
+  const pg = await PGlite.create({extensions:{pgcrypto}});
+  const schema = await readFile(new URL('../../database/schema.sql',import.meta.url),'utf8');
+  await pg.exec(schema.replace(/^ALTER TABLE status_updates ADD COLUMN IF NOT EXISTS .*;$/gm,''));
+  const migration = await readFile(new URL('../../database/migrations/002_status_audience_and_media.sql',import.meta.url),'utf8');
+  await pg.exec(migration);
+  await pg.exec(migration);
+
+  const ids = [randomUUID(),randomUUID(),randomUUID(),randomUUID()];
+  const [owner,selected,other,stranger] = ids;
+  for (const [index,id] of ids.entries()) {
+    await pg.query('INSERT INTO users(id,phone_e164,phone_sha256,email,username) VALUES ($1,$2,$3,$4,$5)',
+      [id,`+97155500000${index}`,String(index).repeat(64),`test${index}@example.test`,`tester${index}`]);
+    await pg.query('INSERT INTO user_profiles(user_id,full_name) VALUES ($1,$2)',[id,`Tester ${index}`]);
+    if (index===1 || index===2) await pg.query(
+      'INSERT INTO user_contacts(owner_user_id,contact_user_id,saved_name,phone_sha256) VALUES ($1,$2,$3,$4)',
+      [owner,id,`Contact ${index}`,String(index).repeat(64)]);
+  }
+
+  const socket = new PGLiteSocketServer({db:pg,host:'127.0.0.1',port:0});
+  await socket.start();
+  process.env.DATABASE_URL = `postgresql://postgres:postgres@${socket.getServerConn()}/postgres`;
+  process.env.JWT_ACCESS_SECRET = randomUUID()+randomUUID();
+  process.env.NODE_ENV='test';
+  const { statusRouter } = await import('../src/routes/statusRoutes.js');
+  const { issueAccessToken } = await import('../src/middleware/auth.js');
+  const { pool } = await import('../src/db/pool.js');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1',statusRouter);
+  const server = app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async () => { server.close(); await pool.end(); await socket.stop(); await pg.close(); });
+  const url=`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/status`;
+  const tokens = new Map(ids.map(id=>[id,issueAccessToken(id,randomUUID())]));
+
+  const expected=(scope:string,ids:string[])=>JSON.stringify([scope,ids]);
+  async function request(viewer:string | undefined, path='', options:RequestInit={}) {
+    const headers=new Headers(options.headers);
+    if(viewer) headers.set('Authorization',`Bearer ${tokens.get(viewer)}`);
+    if(typeof options.body==='string') headers.set('Content-Type','application/json');
+    return fetch(url+path,{...options,headers});
+  }
+  const json = (method:string,value:unknown) => ({method,body:JSON.stringify(value)});
+  async function getId(response:Response) {
+    assert.equal(response.status,201,await response.clone().text());
+    return (await response.json()).id as string;
+  }
+  async function listing(viewer:string) {
+    const res=await request(viewer);
+    assert.equal(res.status,200);
+    return new Set((await res.json()).statuses.map((item:{id:string})=>item.id));
+  }
+
+  assert.equal((await request(owner,'/audience',json('PUT',{scope:'only_with',ids:[stranger]}))).status,400);
+  assert.equal((await request(owner,'/audience',json('PUT',{scope:'only_with',ids:[selected]}))).status,200);
+  const prefs=await (await request(owner,'/audience')).json();
+  assert.deepEqual(prefs.ids,[selected]);
+  assert.equal((await request(owner,'',json('POST',{mediaType:'text',textContent:'Wrong audience',expectedAudience:expected('contacts',[])}))).status,409);
+  const selectedStatus=await getId(await request(owner,'',json('POST',{mediaType:'text',textContent:'Selected contacts',expectedAudience:expected('only_with',[selected])})));
+
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64');
+  const video=await readFile(new URL('./fixtures/status.mp4',import.meta.url));
+  async function upload(type:'image'|'video',bytes:Uint8Array<ArrayBufferLike>,audience:string) {
+    const form=new FormData();
+    form.append('mediaType',type);
+    form.append('expectedAudience',audience);
+    form.append('file',new Blob([Uint8Array.from(bytes)],{type:type==='image'?'image/png':'video/mp4'}),type==='image'?'photo.png':'video.mp4');
+    return getId(await request(owner,'',{method:'POST',body:form}));
+  }
+  const photo=await upload('image',png,expected('only_with',[selected]));
+  const selectedClip=await upload('video',video,expected('only_with',[selected]));
+  assert.equal((await request(owner,'/audience',json('PUT',{scope:'except',ids:[selected]}))).status,200);
+  const clip=await upload('video',video,expected('except',[selected]));
+
+  assert.deepEqual(await listing(selected),new Set([selectedStatus,photo,selectedClip]));
+  assert.deepEqual(await listing(other),new Set([clip]));
+  assert.deepEqual(await listing(stranger),new Set());
+  assert.deepEqual(await listing(owner),new Set([selectedStatus,photo,selectedClip,clip]));
+  assert.equal((await request(undefined,`/${photo}/media`)).status,401);
+  assert.equal((await request(other,`/${photo}/media`)).status,404);
+  assert.equal((await request(other,`/${selectedClip}/media`)).status,404);
+  assert.equal((await request(selected,`/${clip}/media`)).status,404);
+  const servedPhoto=await request(selected,`/${photo}/media`);
+  assert.deepEqual(Buffer.from(await servedPhoto.arrayBuffer()),png);
+  const servedSelectedClip=await request(selected,`/${selectedClip}/media`);
+  assert.deepEqual(Buffer.from(await servedSelectedClip.arrayBuffer()),video);
+  const servedClip=await request(other,`/${clip}/media`,{headers:{Range:'bytes=0-15'}});
+  assert.equal(servedClip.status,206);
+  assert.deepEqual(Buffer.from(await servedClip.arrayBuffer()),video.subarray(0,16));
+
+  await pg.query('UPDATE status_updates SET expires_at=NOW()-interval \'1 second\' WHERE id=$1',[photo]);
+  assert.equal((await request(selected,`/${photo}/media`)).status,404);
+});

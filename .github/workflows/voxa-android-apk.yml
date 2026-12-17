@@ -1,0 +1,59 @@
+name: VOXA Android test APK
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: HTTPS URL of the running VOXA API server
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: SH-Connect/mobile-app
+    env:
+      VOXA_API_URL: ${{ inputs.api_url }}
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: SH-Connect/mobile-app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify HTTPS server and configure app
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const endpoint = new URL(process.env.VOXA_API_URL);
+          if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
+            throw new Error('Enter only the HTTPS server origin, for example https://api.example.com');
+          }
+          const health = await fetch(endpoint.origin + '/health', { signal: AbortSignal.timeout(10000) });
+          if (!health.ok || (await health.json()).service !== 'voxa-backend') throw new Error('VOXA health check failed.');
+          appendFileSync(process.env.GITHUB_ENV, 'EXPO_PUBLIC_API_BASE_URL=' + endpoint.origin + '\n' +
+            'EXPO_PUBLIC_WEBSOCKET_URL=wss://' + endpoint.host + '\n');
+          JS
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build installable APK with the JS bundle included
+        run: ./android/gradlew -p android :app:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VOXA-Android-Test-APK
+          path: SH-Connect/mobile-app/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

@@ -1,0 +1,92 @@
+import crypto from 'crypto';
+import { NextFunction, Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import { config } from '../config/env.js';
+import { pool } from '../db/pool.js';
+
+export interface AuthenticatedRequest extends Request {
+  auth?: {
+    userId: string;
+    deviceId: string;
+  };
+}
+
+export function issueAccessToken(userId: string, deviceId: string): string {
+  return jwt.sign({ sub: userId, did: deviceId }, config.jwtAccessSecret, { expiresIn: '15m' });
+}
+
+export function issueRefreshToken(): string {
+  return crypto.randomBytes(48).toString('hex');
+}
+
+export function sha256(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+export async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ code: 'UNAUTHORIZED', message: 'Bearer token required.' });
+    return;
+  }
+
+  const token = header.slice(7);
+  try {
+    const decoded = jwt.verify(token, config.jwtAccessSecret) as { sub: string; did: string };
+    const statusRes = await pool.query<{ account_status: string }>(
+      `SELECT account_status FROM users WHERE id = $1`,
+      [decoded.sub]
+    );
+    if (!statusRes.rows[0] || statusRes.rows[0].account_status !== 'active') {
+      res.status(403).json({ code: 'ACCOUNT_INACTIVE', message: 'Account is suspended or deleted.' });
+      return;
+    }
+    req.auth = { userId: decoded.sub, deviceId: decoded.did };
+    next();
+  } catch {
+    res.status(401).json({ code: 'INVALID_TOKEN', message: 'Access token invalid or expired.' });
+  }
+}
+
+export function requireOwnerAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!config.adminPasscode) {
+    res.status(503).json({
+      code: 'ADMIN_NOT_CONFIGURED',
+      message: 'Set ADMIN_PASSCODE in backend environment variables to unlock owner admin access.',
+    });
+    return;
+  }
+
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ code: 'ADMIN_UNAUTHORIZED', message: 'Admin bearer token required.' });
+    return;
+  }
+
+  try {
+    const decoded = jwt.verify(header.slice(7), config.jwtAccessSecret) as {
+      role?: string;
+      sub?: string;
+    };
+    if (decoded.role !== 'owner_admin') {
+      res.status(403).json({ code: 'FORBIDDEN', message: 'Owner administrator privileges required.' });
+      return;
+    }
+    next();
+  } catch {
+    res.status(401).json({ code: 'ADMIN_TOKEN_INVALID', message: 'Admin session expired.' });
+  }
+}
+
+export function verifyOwnerPasscode(username: string, passcode: string): boolean {
+  if (!config.adminPasscode || username !== config.adminUsername) {
+    return false;
+  }
+  const expected = Buffer.from(config.adminPasscode, 'utf8');
+  const supplied = Buffer.from(passcode, 'utf8');
+  return expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+}
