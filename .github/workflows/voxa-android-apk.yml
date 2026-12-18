@@ -1,11 +1,16 @@
 name: VOXA Android test APK
 on:
+  push:
+    paths:
+      - 'SH-Connect/mobile-app/**'
+      - '.github/workflows/voxa-android-apk.yml'
   workflow_dispatch:
     inputs:
       api_url:
         description: HTTPS URL of the running VOXA API server
         type: string
-        required: true
+        required: false
+        default: https://voxa-status-app.onrender.com
 
 permissions:
   contents: read
@@ -18,7 +23,7 @@ jobs:
       run:
         working-directory: SH-Connect/mobile-app
     env:
-      VOXA_API_URL: ${{ inputs.api_url }}
+      VOXA_API_URL: ${{ inputs.api_url || 'https://voxa-status-app.onrender.com' }}
       EXPO_NO_TELEMETRY: '1'
     steps:
       - uses: actions/checkout@v4
