@@ -53,9 +53,11 @@ class WebRtcCallService {
     callId: string,
     peerUserId: string,
     turnCredentials: IceServerCredential[] | undefined,
-    onRemoteStream: (stream: MediaStream) => void
+    onRemoteStream: (stream: MediaStream) => void,
+    iceTransportPolicy: 'all' | 'relay' = 'all'
   ): RTCPeerConnection {
     const pc = new RTCPeerConnection({
+      iceTransportPolicy,
       iceServers: this.getIceServers(turnCredentials),
     }) as RTCPeerConnection & {
       addEventListener(type: 'icecandidate', handler: (event: { candidate: RTCIceCandidate | null }) => void): void;

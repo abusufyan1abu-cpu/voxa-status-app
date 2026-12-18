@@ -16,6 +16,7 @@ type SocketListeners = {
   onMessage?: (message: ChatMessage) => void;
   onDeliveryUpdate?: (update: { messageId: string; clientTempId?: string; status: ChatMessage['status'] }) => void;
   onTyping?: (event: { conversationId: string; userId: string; isTyping: boolean }) => void;
+  onIncomingCall?: (signal: Record<string, unknown>) => void;
   onCallSignal?: (signal: Record<string, unknown>) => void;
   onConnectionChange?: (connected: boolean) => void;
   onIdentityKeyChanged?: (info: { peerUserId: string; newIdentityPubB64: string }) => void;
@@ -24,6 +25,11 @@ type SocketListeners = {
 class SocketService {
   private socket: Socket | null = null;
   private listeners: SocketListeners = {};
+  private pendingIce: Record<string, unknown>[] = [];
+
+  takeCallCandidates(callId: string, peerId: string) {
+    return this.pendingIce.splice(0).filter(s => s.callId === callId && s.fromUserId === peerId);
+  }
 
   setListeners(next: SocketListeners): void {
     this.listeners = { ...this.listeners, ...next };
@@ -84,6 +90,11 @@ class SocketService {
     });
 
     this.socket.on('call:signal', (payload: Record<string, unknown>) => {
+      if (payload.type === 'offer') this.listeners.onIncomingCall?.(payload);
+      if (payload.type === 'ice-candidate') {
+        this.pendingIce.push(payload);
+        if (this.pendingIce.length > 64) this.pendingIce.shift();
+      }
       this.listeners.onCallSignal?.(payload);
     });
   }
@@ -263,6 +274,7 @@ class SocketService {
   }
 
   disconnect(): void {
+    this.pendingIce = [];
     this.socket?.disconnect();
     this.socket = null;
   }

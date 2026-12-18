@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, PermissionsAndroid, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MediaStream, RTCView } from 'react-native-webrtc';
 import { Mic, MicOff, PhoneOff, RefreshCw, Video, VideoOff, Volume2 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -15,6 +15,7 @@ interface Props {
       callType: 'audio' | 'video';
       direction: 'incoming' | 'outgoing';
       callId?: string;
+      offer?: {type: 'offer'; sdp: string};
     };
   };
   navigation: { goBack: () => void };
@@ -32,59 +33,116 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
 
+  const [accepted, setAccepted] = useState(direction === 'outgoing');
+  const [caller, setCaller] = useState(peerName);
+  const [callId] = useState(() => route.params.callId || 'call_' + Date.now());
+  const finished = React.useRef(false);
+  const stop = (notify: boolean) => {
+    if (finished.current) return;
+    finished.current = true;
+    if (notify) socketService.emitCallSignal({type:'hangup', callId, targetUserId:peerUserId});
+    webrtcCallService.endCall();
+    setCallState('ended');
+    navigation.goBack();
+  };
+  const handleHangup = () => stop(true);
+
   useEffect(() => {
-    let active = true;
-    const callId = route.params.callId || `call_${Date.now()}`;
-
-    (async () => {
-      try {
-        const iceRes = await apiRequest<{ iceServers: IceServerCredential[] }>(
-          '/api/v1/calls/ice-credentials'
-        );
-        const stream = await webrtcCallService.startLocalMedia(callType === 'video');
-        if (!active) return;
-        setLocalStream(stream);
-
-        webrtcCallService.createPeerConnection(
-          callId,
-          peerUserId,
-          iceRes.iceServers,
-          (remote) => {
-            setRemoteStream(remote);
-            setCallState('connected');
-          }
-        );
-
-        if (direction === 'outgoing') {
-          setCallState('ringing');
-          await webrtcCallService.createOffer(callId, peerUserId);
-        }
-      } catch (err) {
-        Alert.alert(
-          'Call Unavailable',
-          (err as Error).message || 'Connect your independent backend and Coturn server for live WebRTC calls.'
-        );
-      }
-    })();
-
-    socketService.setListeners({
-      onCallSignal: async (signal) => {
-        if (signal.type === 'answer' && signal.sdp) {
-          await webrtcCallService.handleAnswer(signal.sdp as never);
-          setCallState('connected');
-        } else if (signal.type === 'ice-candidate' && signal.candidate) {
-          await webrtcCallService.addIceCandidate(signal.candidate as never);
-        } else if (signal.type === 'hangup') {
-          handleHangup();
-        }
-      },
-    });
-
+    let mounted = true;
+    if (direction === 'incoming') {
+      setCallState('ringing');
+      apiRequest<{contacts: Array<{registeredUserId:string;username:string}>}>('/api/v1/contacts')
+        .then(({contacts}) => {
+          const match = contacts.find(c => c.registeredUserId === peerUserId);
+          if (mounted && match) setCaller('@' + match.username);
+        }).catch(() => {});
+    }
     return () => {
-      active = false;
+      mounted = false;
+      if (!finished.current) socketService.emitCallSignal({type:'hangup',callId,targetUserId:peerUserId});
+      finished.current = true;
+      socketService.setListeners({onCallSignal: undefined});
       webrtcCallService.endCall();
     };
   }, []);
+
+  useEffect(() => {
+    if (callState === 'connected' || callState === 'ended') return;
+    const timer = setTimeout(handleHangup, 60000);
+    return () => clearTimeout(timer);
+  }, [callState]);
+
+  useEffect(() => {
+    let ready = false;
+    const drain = async () => {
+      if (!ready || finished.current) return;
+      for (const item of socketService.takeCallCandidates(callId, peerUserId)) {
+        if (item.candidate) await webrtcCallService.addIceCandidate(item.candidate as never).catch(() => {});
+      }
+    };
+    socketService.setListeners({
+      onCallSignal: async signal => {
+        if (finished.current || signal.fromUserId !== peerUserId || signal.callId !== callId) return;
+        if (signal.type === 'hangup') return stop(false);
+        if (signal.type === 'ice-candidate') return drain();
+        if (direction === 'outgoing' && signal.type === 'answer' && signal.sdp && !ready) {
+          try {
+            await webrtcCallService.handleAnswer(signal.sdp as never);
+            ready = true;
+            await drain();
+          } catch { stop(true); }
+        }
+      },
+    });
+    // Never turn on a microphone or camera until the recipient accepts.
+    if (!accepted) return;
+
+    (async () => {
+      try {
+        const ice = await apiRequest<{iceServers: IceServerCredential[]; iceTransportPolicy: 'all'|'relay'}>(
+          '/api/v1/calls/ice-credentials'
+        );
+        if (finished.current) return;
+        if (ice.iceTransportPolicy === 'relay' && !ice.iceServers.length) {
+          throw new Error('A relay is required by your call privacy settings but is unavailable.');
+        }
+        if (Platform.OS === 'android') {
+          const required = callType === 'video'
+            ? [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, PermissionsAndroid.PERMISSIONS.CAMERA]
+            : [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+          const granted = await PermissionsAndroid.requestMultiple(required);
+          if (required.some(p => granted[p] !== PermissionsAndroid.RESULTS.GRANTED)) {
+            throw new Error('Allow the required microphone and camera permissions to make this call.');
+          }
+        }
+        if (finished.current) return;
+        const stream = await webrtcCallService.startLocalMedia(callType === 'video');
+        if (finished.current) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        setLocalStream(stream);
+        webrtcCallService.createPeerConnection(callId, peerUserId, ice.iceServers, remote => {
+          if (finished.current) return;
+          setRemoteStream(remote);
+          setCallState('connected');
+        }, ice.iceTransportPolicy);
+        if (direction === 'outgoing') {
+          setCallState('ringing');
+          await webrtcCallService.createOffer(callId, peerUserId);
+        } else if (route.params.offer) {
+          await webrtcCallService.handleOffer(callId, peerUserId, route.params.offer as never);
+          ready = true;
+          await drain();
+        }
+      } catch (err) {
+        if (!finished.current) {
+          Alert.alert('Call unavailable', (err as Error).message);
+          stop(true);
+        }
+      }
+    })();
+  }, [accepted]);
 
   useEffect(() => {
     if (callState !== 'connected') return;
@@ -92,11 +150,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => clearInterval(interval);
   }, [callState]);
 
-  const handleHangup = () => {
-    webrtcCallService.endCall();
-    setCallState('ended');
-    navigation.goBack();
-  };
+
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60).toString().padStart(2, '0');
@@ -115,13 +169,23 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
       )}
 
       <View style={styles.overlayHeader}>
-        <Text style={styles.peerName}>{peerName}</Text>
+        <Text style={styles.peerName}>{caller}</Text>
         <Text style={styles.statusText}>
           {callState === 'connected' ? formatTimer(durationSec) : `${callType.toUpperCase()} · ${callState}`}
         </Text>
       </View>
 
-      <View style={styles.controlsBar}>
+      {!accepted ? (
+        <View style={styles.controlsBar}>
+          <TouchableOpacity onPress={handleHangup} style={[styles.controlBtn, {backgroundColor:'#DC2626', width:112}]}>
+            <Text style={{color:'white', fontWeight:'700'}}>Decline</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => {setCallState('connecting'); setAccepted(true);}}
+            style={[styles.controlBtn, {backgroundColor:'#047857', width:140}]}>
+            <Text style={{color:'white', fontWeight:'700'}}>Accept {callType}</Text>
+          </TouchableOpacity>
+        </View>
+      ) : <View style={styles.controlsBar}>
         <TouchableOpacity
           onPress={() => {
             const next = !muted;
@@ -159,7 +223,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
         <TouchableOpacity onPress={handleHangup} style={[styles.controlBtn, { backgroundColor: '#DC2626' }]}>
           <PhoneOff size={22} color="#FFFFFF" />
         </TouchableOpacity>
-      </View>
+      </View>}
     </View>
   );
 };

@@ -2,7 +2,9 @@ import React from 'react';
 import type { ComponentProps } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { NavigationContainer } from '@react-navigation/native';
+import { AppState } from 'react-native';
+import { socketService } from '@/services/socketClient';
+import { useNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
 import { Megaphone, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -112,7 +114,26 @@ function MainTabs() {
 }
 
 export const RootNavigator: React.FC = () => {
-  const { isBootstrapping, isAuthenticated } = useAuth();
+  const { isBootstrapping, isAuthenticated, isAppLocked } = useAuth();
+  const navigation = useNavigationContainerRef<RootRoutes>();
+  React.useEffect(() => {
+    if (!isAuthenticated || isAppLocked) return;
+    socketService.setListeners({
+      onIncomingCall: signal => {
+        const { fromUserId, callId, sdp } = signal;
+        if (!navigation.isReady() || AppState.currentState !== 'active' ||
+            navigation.getCurrentRoute()?.name === 'CallScreen' ||
+            typeof fromUserId !== 'string' || typeof callId !== 'string' ||
+            !sdp || typeof sdp !== 'object' || !('sdp' in sdp) || typeof sdp.sdp !== 'string') return;
+        navigation.navigate('CallScreen', {
+          peerUserId: fromUserId, peerName: 'VOXA caller', callId,
+          direction:'incoming', callType: /^m=video/m.test(sdp.sdp) ? 'video' : 'audio',
+          offer: {type: 'offer', sdp: sdp.sdp},
+        });
+      },
+    });
+    return () => socketService.setListeners({onIncomingCall: undefined});
+  }, [isAuthenticated, isAppLocked, navigation]);
   const { theme } = useAppTheme();
 
   if (isBootstrapping) {
@@ -120,7 +141,7 @@ export const RootNavigator: React.FC = () => {
   }
 
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navigation}>
       <Stack.Navigator
         screenOptions={{
           headerStyle: { backgroundColor: theme.colors.surface },

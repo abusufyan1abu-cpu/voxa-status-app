@@ -1,18 +1,25 @@
-const { AndroidConfig, withAndroidManifest, withGradleProperties } = require('expo/config-plugins');
+const { AndroidConfig, withFinalizedMod, withGradleProperties } = require('expo/config-plugins');
 
 function withNotificationColor(config) {
-  return withAndroidManifest(config, config => {
-    const manifest = config.modResults;
+  // expo-notifications writes its metadata during normal mods. Patch the finished manifest.
+  return withFinalizedMod(config, ['android', async config => {
+    const file = require('node:path').join(config.modRequest.platformProjectRoot, 'app/src/main/AndroidManifest.xml');
+    const manifest = await AndroidConfig.Manifest.readAndroidManifestAsync(file);
     const application = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
     const color = application['meta-data']?.find(
       item => item.$['android:name'] === 'com.google.firebase.messaging.default_notification_color'
     );
     if (color) {
       AndroidConfig.Manifest.ensureToolsAvailable(manifest);
-      color.$['tools:replace'] = 'android:resource';
+      const overrides = new Set((color.$['tools:replace'] || '').split(',').map(s => s.trim()).filter(Boolean));
+      if (!overrides.has('android:resource')) {
+        overrides.add('android:resource');
+        color.$['tools:replace'] = [...overrides].join(',');
+        await AndroidConfig.Manifest.writeAndroidManifestAsync(file, manifest);
+      }
     }
     return config;
-  });
+  }]);
 }
 
 module.exports = config => withGradleProperties(withNotificationColor(config), config => {
