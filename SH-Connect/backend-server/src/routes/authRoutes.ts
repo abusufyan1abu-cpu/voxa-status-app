@@ -8,162 +8,115 @@ import {
   requireAuth,
   sha256,
 } from '../middleware/auth.js';
-import { requestWhatsAppOtp, verifyWhatsAppOtp } from '../services/whatsappOtpService.js';
-import { requestEmailOtp, verifyEmailOtp } from '../services/emailOtpService.js';
+import { isValidPhoneNumber } from 'libphonenumber-js';
+import { requestEmailOtp, verifyEmailOtp, consumeEmailProof } from '../services/emailOtpService.js';
+import { verifySensitiveReauth } from './settingsRoutes.js';
 
 export const authRouter = express.Router();
-
-const phoneSchema = z.object({
-  phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/, 'Phone number must be valid E.164 format.'),
-});
-
-authRouter.post('/whatsapp-otp/request', async (req, res) => {
-  const parsed = phoneSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ code: 'INVALID_PHONE', message: parsed.error.issues[0].message });
-    return;
-  }
-
-  try {
-    const result = await requestWhatsAppOtp(parsed.data.phoneE164);
-    res.json(result);
-  } catch (err) {
-    const e = err as Error & { code?: string; status?: number };
-    res.status(e.status || 500).json({ code: e.code || 'OTP_ERROR', message: e.message });
-  }
-});
-
-authRouter.post('/whatsapp-otp/verify', async (req, res) => {
-  const schema = z.object({
-    verificationSessionId: z.string().uuid(),
-    phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/),
-    otpCode: z.string().regex(/^\d{6}$/),
-  });
-
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ code: 'INVALID_INPUT', message: 'Invalid OTP payload.' });
-    return;
-  }
-
-  const verified = await verifyWhatsAppOtp(
-    parsed.data.verificationSessionId,
-    parsed.data.phoneE164,
-    parsed.data.otpCode
-  );
-  if (!verified) {
-    res.status(401).json({ code: 'INVALID_OTP', message: 'Invalid, expired, or already used OTP.' });
-    return;
-  }
-
-  const existing = await pool.query<{
-    id: string;
-    phone_e164: string;
-    email: string;
-    email_verified: boolean;
-    username: string;
-    full_name: string;
-    bio: string;
-    avatar_url: string | null;
-  }>(
-    `SELECT u.id, u.phone_e164, u.email, u.email_verified, u.username,
-            p.full_name, p.bio, p.avatar_url
-     FROM users u
-     JOIN user_profiles p ON p.user_id = u.id
-     WHERE u.phone_e164 = $1 AND u.account_status = 'active'`,
-    [parsed.data.phoneE164]
-  );
-
-  if (existing.rows[0]) {
-    const u = existing.rows[0];
-    const deviceRes = await pool.query<{ id: string }>(
-      `INSERT INTO devices (user_id, platform) VALUES ($1, 'android') RETURNING id`,
-      [u.id]
-    );
-    const deviceId = deviceRes.rows[0].id;
-    const accessToken = issueAccessToken(u.id, deviceId);
-    const refreshToken = issueRefreshToken();
-    await pool.query(
-      `INSERT INTO auth_sessions (user_id, device_id, refresh_token_sha256, expires_at)
-       VALUES ($1, $2, $3, NOW() + INTERVAL '30 days')`,
-      [u.id, deviceId, sha256(refreshToken)]
-    );
-
-    res.json({
-      existingAccount: true,
-      accessToken,
-      refreshToken,
-      deviceId,
-      user: {
-        id: u.id,
-        phoneE164: u.phone_e164,
-        email: u.email,
-        emailVerified: u.email_verified,
-        fullName: u.full_name,
-        username: u.username,
-        avatarUrl: u.avatar_url,
-        bio: u.bio,
-        onlineStatus: 'online',
-        privacyLastSeen: 'contacts',
-        privacyAvatar: 'everyone',
-        privacyStatus: 'contacts',
-      },
-    });
-    return;
-  }
-
-  res.json({ existingAccount: false, phoneVerified: true });
-});
+const emailSchema = z.string().trim().email().max(255).toLowerCase();
+const phoneNumber = z.string().regex(/^\+[1-9]\d{6,14}$/).refine(n => isValidPhoneNumber(n), 'Invalid phone number.');
 
 authRouter.post('/email-otp/request', async (req, res) => {
-  const schema = z.object({
-    verificationSessionId: z.string().uuid(),
-    email: z.string().email(),
-  });
-  const parsed = schema.safeParse(req.body);
+  const parsed = emailSchema.safeParse(req.body?.email);
   if (!parsed.success) {
-    res.status(400).json({ code: 'INVALID_EMAIL', message: 'Valid email address required.' });
+    res.status(400).json({message: 'Valid email address required.'});
     return;
   }
-
   try {
-    await requestEmailOtp(parsed.data.verificationSessionId, parsed.data.email);
-    res.json({ sent: true });
+    const verificationSessionId = await requestEmailOtp(parsed.data);
+    res.json({sent: true, verificationSessionId, expiresInSeconds: 600});
   } catch (err) {
-    const e = err as Error & { code?: string; status?: number };
-    res.status(e.status || 500).json({ code: e.code || 'SMTP_ERROR', message: e.message });
+    const error = err as Error & {status?: number};
+    if ([429, 502, 503].includes(error.status ?? 0)) {
+      res.status(error.status!).json({message: error.message});
+    } else {
+      res.status(500).json({message: 'Could not request a sign-in code.'});
+    }
   }
 });
 
 authRouter.post('/email-otp/verify', async (req, res) => {
-  const schema = z.object({
+  const parsed = z.object({
     verificationSessionId: z.string().uuid(),
-    email: z.string().email(),
+    email: emailSchema,
     otpCode: z.string().regex(/^\d{6}$/),
-  });
-  const parsed = schema.safeParse(req.body);
+    password: z.string().max(128).optional(),
+    twoStepPin: z.string().max(6).optional(),
+  }).safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ code: 'INVALID_INPUT', message: '6-digit email OTP required.' });
+    res.status(400).json({message: 'Enter your six-digit email code.'});
     return;
   }
+  const {email, verificationSessionId, otpCode, password, twoStepPin} = parsed.data;
+  const client = await pool.connect().catch(() => null);
+  if (!client) {
+    res.status(503).json({message: 'Service unavailable. Please retry.'});
+    return;
+  }
+  try {
+    const proof = await verifyEmailOtp(verificationSessionId, email, otpCode, client);
+    if (!proof) {
+      res.status(401).json({code: 'INVALID_EMAIL_OTP', message: 'Code incorrect, expired, or already used.'});
+      return;
+    }
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT u.id, u.phone_e164 AS "phoneE164", u.username, u.email, u.email_verified AS "emailVerified",
+              u.account_status, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl",
+              p.privacy_last_seen AS "privacyLastSeen", p.privacy_avatar AS "privacyAvatar",
+              p.privacy_status AS "privacyStatus"
+       FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
+       WHERE lower(u.email)=$1 FOR UPDATE OF u`, [email]
+    );
+    if (!existing.rowCount) {
+      await client.query('COMMIT');
+      res.json({existingAccount: false, emailVerified: true, verificationSessionId: proof});
+      return;
+    }
+    const {account_status, ...user} = existing.rows[0];
+    await client.query(consumeEmailProof, [proof, email]);
+    if (existing.rowCount !== 1 || account_status !== 'active' || !user.emailVerified || !user.fullName) {
+      await client.query('COMMIT');
+      res.status(403).json({message: 'Account unavailable. Contact support.'});
+      return;
+    }
+    const reauth = await verifySensitiveReauth(user.id, {password, twoStepPin}, client);
+    if (!reauth.ok) {
+      await client.query('COMMIT');
+      res.status(403).json({code: 'EXTRA_SECURITY', message: reauth.reason + ' Request a fresh email code to retry.'});
+      return;
+    }
 
-  const ok = await verifyEmailOtp(
-    parsed.data.verificationSessionId,
-    parsed.data.email,
-    parsed.data.otpCode
-  );
-  if (!ok) {
-    res.status(401).json({ code: 'INVALID_EMAIL_OTP', message: 'Email code invalid or expired.' });
-    return;
+    const device = await client.query(
+      `INSERT INTO devices(user_id, platform, device_name, device_type, is_primary)
+       VALUES ($1, 'android', 'Android', 'android_linked', FALSE) RETURNING id`, [user.id]
+    );
+    const deviceId = device.rows[0].id;
+    const refreshToken = issueRefreshToken();
+    const accessToken = issueAccessToken(user.id, deviceId);
+    await client.query(
+      `INSERT INTO auth_sessions (user_id, device_id, refresh_token_sha256, expires_at)
+       VALUES ($1,$2,$3,NOW()+INTERVAL '30 days')`, [user.id, deviceId, sha256(refreshToken)]
+    );
+    await client.query(
+      `INSERT INTO device_authorization_history(user_id,device_id,device_name,device_type,event_type)
+       VALUES ($1,$2,'Android','android_linked','registered')`, [user.id, deviceId]
+    );
+    await client.query('COMMIT');
+    res.json({existingAccount:true, accessToken, refreshToken, deviceId, user:{...user, onlineStatus:'online'}});
+  } catch {
+    await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({message: 'Sign-in failed. Please request another code.'});
+  } finally {
+    client.release();
   }
-  res.json({ emailVerified: true });
 });
 
 authRouter.post('/register', async (req, res) => {
   const schema = z.object({
     verificationSessionId: z.string().uuid(),
-    phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/),
-    email: z.string().email(),
+    phoneE164: phoneNumber,
+    email: emailSchema,
     fullName: z.string().min(2).max(120),
     username: z.string().regex(/^[a-z0-9_]{3,40}$/),
     bio: z.string().max(500).optional().default(''),
@@ -181,22 +134,16 @@ authRouter.post('/register', async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const otpCheck = await client.query(
-      `SELECT 1 FROM otp_verifications
-       WHERE verification_session_id = $1 AND phone_e164 = $2 AND is_used = TRUE AND verified_at IS NOT NULL`,
-      [parsed.data.verificationSessionId, parsed.data.phoneE164]
-    );
     const emailCheck = await client.query(
-      `SELECT 1 FROM email_verifications
-       WHERE verification_session_id = $1 AND email = $2 AND verified_at IS NOT NULL`,
+      consumeEmailProof,
       [parsed.data.verificationSessionId, parsed.data.email.toLowerCase()]
     );
 
-    if (!otpCheck.rows[0] || !emailCheck.rows[0]) {
+    if (!emailCheck.rows[0]) {
       await client.query('ROLLBACK');
       res.status(403).json({
         code: 'VERIFICATION_INCOMPLETE',
-        message: 'Both WhatsApp phone verification and email verification must be completed.',
+        message: 'Your email proof expired. Request a new code.',
       });
       return;
     }
@@ -214,10 +161,7 @@ authRouter.post('/register', async (req, res) => {
       `INSERT INTO user_profiles (user_id, full_name, bio) VALUES ($1, $2, $3)`,
       [userId, parsed.data.fullName, parsed.data.bio]
     );
-    await client.query(
-      `INSERT INTO verified_phone_numbers (user_id, phone_e164) VALUES ($1, $2)`,
-      [userId, parsed.data.phoneE164]
-    );
+
 
     const deviceInsert = await client.query<{ id: string }>(
       `INSERT INTO devices (user_id, platform, device_name, device_type, is_primary)
@@ -273,7 +217,7 @@ authRouter.post('/register', async (req, res) => {
       });
       return;
     }
-    res.status(500).json({ code: 'REGISTER_FAILED', message: pgErr.message || 'Registration error.' });
+    res.status(500).json({ code: 'REGISTER_FAILED', message: 'Registration could not be completed.' });
   } finally {
     client.release();
   }

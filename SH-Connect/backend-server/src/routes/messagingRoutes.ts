@@ -1,13 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import rateLimit from 'express-rate-limit';
 import express from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
-import { broadcastQueue } from '../services/broadcastQueue.js';
 
 export const messagingRouter = express.Router();
 messagingRouter.use(requireAuth);
@@ -226,55 +226,86 @@ messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {
   res.json({ updated: true });
 });
 
-// Privacy-preserving SHA-256 contact sync & saved contacts list
+// Discovery never grants status access. Save an account explicitly after checking its identity.
+const visibleContact = `u.account_status='active' AND u.id<>$1 AND NOT EXISTS (
+  SELECT 1 FROM blocked_users b WHERE
+    (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR
+    (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`;
+const contactFields = `u.id AS "registeredUserId", u.username, false AS "isBlocked",
+  CASE WHEN COALESCE(privacy.profile_photo_scope,p.privacy_avatar)='everyone'
+    OR (COALESCE(privacy.profile_photo_scope,p.privacy_avatar)='contacts' AND known.contact_user_id IS NOT NULL)
+    THEN p.avatar_url END AS "avatarUrl",
+  CASE WHEN COALESCE(privacy.about_scope,'everyone')='everyone'
+    OR (privacy.about_scope='contacts' AND known.contact_user_id IS NOT NULL) THEN p.bio END AS bio`;
+const contactJoins = `JOIN user_profiles p ON p.user_id=u.id
+  LEFT JOIN user_privacy_settings privacy ON privacy.user_id=u.id
+  LEFT JOIN user_contacts known ON known.owner_user_id=u.id AND known.contact_user_id=$1`;
+
 messagingRouter.get('/contacts', async (req: AuthenticatedRequest, res) => {
-  const rows = await pool.query(
-    `SELECT uc.id, uc.contact_user_id AS "registeredUserId", uc.saved_name AS "savedName",
-            COALESCE(u.phone_e164, '') AS "phoneE164", u.username, p.avatar_url AS "avatarUrl",
-            p.bio, (uc.contact_user_id IS NOT NULL) AS "isRegistered",
-            EXISTS(
-              SELECT 1 FROM blocked_users b
-              WHERE b.blocker_user_id = $1 AND b.blocked_user_id = uc.contact_user_id
-            ) AS "isBlocked"
-     FROM user_contacts uc
-     LEFT JOIN users u ON u.id = uc.contact_user_id
-     LEFT JOIN user_profiles p ON p.user_id = u.id
-     WHERE uc.owner_user_id = $1
-     ORDER BY uc.saved_name ASC`,
-    [req.auth!.userId]
-  );
-  res.json({ contacts: rows.rows });
+  try {
+    const rows = await pool.query(
+      `SELECT uc.id, uc.saved_name AS "savedName", u.phone_e164 AS "phoneE164",
+        true AS "isRegistered", ${contactFields}
+       FROM user_contacts uc JOIN users u ON u.id=uc.contact_user_id AND uc.phone_sha256=u.phone_sha256
+       ${contactJoins} WHERE uc.owner_user_id=$1 AND ${visibleContact}
+       ORDER BY uc.saved_name`, [req.auth!.userId]
+    );
+    res.json({contacts: rows.rows});
+  } catch {
+    res.status(503).json({message:'Unable to load contacts.'});
+  }
 });
 
-messagingRouter.post('/contacts/sync', async (req: AuthenticatedRequest, res) => {
-  const schema = z.object({ hashes: z.array(z.string().length(64)).max(5000) });
-  const parsed = schema.safeParse(req.body);
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const syncLimit = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req: AuthenticatedRequest) => req.auth!.userId,
+  message: {message:'Contact sync limit reached. Please retry later.'},
+});
+messagingRouter.post('/contacts/sync', syncLimit, async (req: AuthenticatedRequest, res) => {
+  const parsed = z.object({hashes:z.array(hash).max(5000)}).safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ message: 'Invalid contact hash batch.' });
+    res.status(400).json({message:'Invalid contact hash batch.'});
     return;
   }
+  try {
+    const matches = await pool.query(
+      `SELECT u.phone_sha256 AS "phoneHash", ${contactFields}
+       FROM users u ${contactJoins}
+       WHERE u.phone_sha256 = ANY($2::char(64)[]) AND ${visibleContact}`,
+      [req.auth!.userId, parsed.data.hashes]
+    );
+    res.json({matches:matches.rows});
+  } catch {
+    res.status(503).json({message:'Contact sync unavailable.'});
+  }
+});
 
-  if (parsed.data.hashes.length === 0) {
-    res.json({ matches: [] });
+messagingRouter.post('/contacts/confirmed', async (req: AuthenticatedRequest, res) => {
+  const parsed = z.object({userId:z.string().uuid(), phoneHash:hash, saved:z.boolean()}).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({message:'Invalid contact.'});
     return;
   }
-
-  const matches = await pool.query(
-    `SELECT u.phone_sha256 AS "phoneHash", u.id AS "registeredUserId",
-            u.username, p.avatar_url AS "avatarUrl", p.bio,
-            EXISTS(
-              SELECT 1 FROM blocked_users b
-              WHERE b.blocker_user_id = $1 AND b.blocked_user_id = u.id
-            ) AS "isBlocked"
-     FROM users u
-     JOIN user_profiles p ON p.user_id = u.id
-     WHERE u.phone_sha256 = ANY($2::char(64)[])
-       AND u.account_status = 'active'
-       AND u.id <> $1`,
-    [req.auth!.userId, parsed.data.hashes]
-  );
-
-  res.json({ matches: matches.rows });
+  const {userId, phoneHash, saved} = parsed.data;
+  try {
+    const result = await pool.query(saved ?
+      `INSERT INTO user_contacts(owner_user_id,contact_user_id,saved_name,phone_sha256)
+       SELECT $1,u.id,'@'||u.username,u.phone_sha256 FROM users u
+       WHERE u.id=$2 AND u.phone_sha256=$3 AND ${visibleContact}
+       ON CONFLICT(owner_user_id,phone_sha256) DO UPDATE SET contact_user_id=EXCLUDED.contact_user_id,
+         saved_name=EXCLUDED.saved_name RETURNING id` :
+      `DELETE FROM user_contacts WHERE owner_user_id=$1 AND contact_user_id=$2 AND phone_sha256=$3 RETURNING id`,
+      [req.auth!.userId,userId,phoneHash]
+    );
+    if (!result.rowCount) {
+      res.status(409).json({message:'Contact changed. Refresh your contacts and try again.'});
+      return;
+    }
+    res.json({saved});
+  } catch {
+    res.status(503).json({message:'Unable to update this contact.'});
+  }
 });
 
 // Direct conversations & E2EE message history
@@ -283,6 +314,15 @@ messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, 
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ message: 'Invalid peerUserId.' });
+    return;
+  }
+
+  const peer = await pool.query(
+    `SELECT p.full_name, ${contactFields} FROM users u ${contactJoins}
+     WHERE u.id=$2 AND ${visibleContact}`, [req.auth!.userId, parsed.data.peerUserId]
+  );
+  if (!peer.rowCount) {
+    res.status(404).json({message: 'Contact unavailable.'});
     return;
   }
 
@@ -295,17 +335,14 @@ messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, 
     [pairKey]
   );
 
-  const peer = await pool.query<{ full_name: string; avatar_url: string | null }>(
-    `SELECT full_name, avatar_url FROM user_profiles WHERE user_id = $1`,
-    [parsed.data.peerUserId]
-  );
+
 
   res.json({
     conversation: {
       id: conv.rows[0].id,
       type: 'direct',
       title: peer.rows[0]?.full_name || 'VOXA User',
-      avatarUrl: peer.rows[0]?.avatar_url || null,
+      avatarUrl: peer.rows[0]?.avatarUrl || null,
       peerUserId: parsed.data.peerUserId,
       unreadCount: 0,
       isPinned: false,
@@ -317,7 +354,7 @@ messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, 
 
 messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => {
   const rows = await pool.query(
-    `SELECT c.id, c.type,
+    `SELECT c.id, c.type, peer.id AS "peerUserId",
             COALESCE(g.name, p.full_name, 'Conversation') AS title,
             c.group_id AS "groupId",
             c.disappearing_ttl_seconds AS "disappearingTtlSeconds",
@@ -941,6 +978,7 @@ messagingRouter.post('/broadcasts/lists/:listId/send', async (req: Authenticated
       [campaignId, row.recipient_user_id]
     );
 
+    const { broadcastQueue } = await import('../services/broadcastQueue.js');
     await broadcastQueue.add('dispatch-one', {
       campaignId,
       ownerUserId: req.auth!.userId,

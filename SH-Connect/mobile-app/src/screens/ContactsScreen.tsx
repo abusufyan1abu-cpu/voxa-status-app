@@ -10,6 +10,8 @@ import {
   View,
 } from 'react-native';
 import { RefreshCw, Search, UserPlus } from 'lucide-react-native';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
+import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { syncDeviceContacts } from '@/services/contactsService';
 import { apiRequest } from '@/services/apiClient';
@@ -22,6 +24,7 @@ interface Props {
 }
 
 export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
+  const { user } = useAuth();
   const { theme } = useAppTheme();
   const [registered, setRegistered] = useState<SyncedContact[]>([]);
   const [unregistered, setUnregistered] = useState<SyncedContact[]>([]);
@@ -30,7 +33,7 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleSync = async () => {
     try {
-      const res = await syncDeviceContacts('US');
+      const res = await syncDeviceContacts(parsePhoneNumberFromString(user?.phoneE164 ?? '')?.country ?? 'AE');
       setPermissionGranted(res.permissionGranted);
       setRegistered(res.registered);
       setUnregistered(res.unregistered);
@@ -41,7 +44,7 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
 
   useEffect(() => {
     handleSync();
-  }, []);
+  }, [user?.phoneE164]);
 
   const handleStartChat = async (contact: SyncedContact) => {
     if (!contact.registeredUserId) return;
@@ -56,17 +59,41 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
+  const contactActions = async (contact: SyncedContact) => {
+    try {
+      const { contacts } = await apiRequest<{contacts: SyncedContact[]}>('/api/v1/contacts');
+      const saved = contacts.some(c => c.registeredUserId === contact.registeredUserId);
+      Alert.alert('@' + contact.username, [
+        contact.phoneE164 + ' · Number not verified',
+        contact.bio,
+        saved ? 'This account is in your VOXA contacts.' : 'Confirm their identity before adding them to your status audience.',
+      ].filter(Boolean).join('\n'), [
+        {text: 'Cancel', style: 'cancel'},
+        {text: saved ? 'Remove from contacts' : 'Add to VOXA contacts', onPress: async () => {
+          try {
+            await apiRequest('/api/v1/contacts/confirmed', {
+              method: 'POST',
+              body: JSON.stringify({userId: contact.registeredUserId, phoneHash: contact.id, saved: !saved}),
+            });
+            Alert.alert(saved ? 'Contact removed' : 'VOXA contact added', 'Your status privacy settings apply to future posts.');
+          } catch (err) { Alert.alert('VOXA contacts', (err as Error).message); }
+        }},
+        {text: 'Chat', onPress: () => handleStartChat(contact)},
+      ]);
+    } catch (err) { Alert.alert('Contact details', (err as Error).message); }
+  };
+
   const handleInvite = async (contact: SyncedContact) => {
     await Share.share({
-      message: `Join me on VOXA for secure personal and business messaging (${contact.phoneE164}).`,
+      message: `Join me on VOXA for personal and business messaging.`,
     });
   };
 
-  const filteredRegistered = registered.filter(
-    (c) =>
+  const matches = (c: SyncedContact) =>
+      c.phoneE164.includes(query.trim()) ||
       c.savedName.toLowerCase().includes(query.toLowerCase()) ||
-      (c.username || '').toLowerCase().includes(query.toLowerCase())
-  );
+      (c.username || '').toLowerCase().includes(query.toLowerCase());
+  const filteredRegistered = registered.filter(matches);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
@@ -101,12 +128,12 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
       <FlatList
         data={[
           ...filteredRegistered.map((c) => ({ ...c, section: 'registered' as const })),
-          ...unregistered.slice(0, 20).map((c) => ({ ...c, section: 'unregistered' as const })),
+          ...unregistered.filter(matches).map((c) => ({ ...c, section: 'unregistered' as const })),
         ]}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => (
           <TouchableOpacity
-            onPress={() => (item.isRegistered ? handleStartChat(item) : handleInvite(item))}
+            onPress={() => (item.isRegistered ? contactActions(item) : handleInvite(item))}
             style={[styles.row, { borderBottomColor: theme.colors.border }]}
           >
             <View style={{ flex: 1 }}>
@@ -114,11 +141,11 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
                 {item.savedName}
               </Text>
               <Text style={{ color: theme.colors.textMuted, fontSize: 13 }}>
-                {item.isRegistered ? `@${item.username}` : item.phoneE164}
+                {item.isRegistered ? `@${item.username} · On VOXA\n${item.phoneE164} · Unverified` : item.phoneE164}
               </Text>
             </View>
             {item.isRegistered ? (
-              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>Chat</Text>
+              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>View</Text>
             ) : (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <UserPlus size={16} color={theme.colors.navy} />

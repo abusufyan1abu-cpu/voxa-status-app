@@ -25,6 +25,7 @@ jobs:
           cache-dependency-path: SH-Connect/backend-server/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: npm run test:auth
       - run: npm run test:status
 
   image:

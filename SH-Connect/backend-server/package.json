@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "test:auth": "tsx --test tests/email.integration.test.ts",
     "test:status": "tsx --test tests/status.integration.test.ts"
   },
   "dependencies": {

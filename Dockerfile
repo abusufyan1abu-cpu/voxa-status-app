@@ -1,10 +1,12 @@
 FROM node:22-bookworm-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends unzip python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY VOXA-Live-Deployment-Source.zip /tmp/source.zip
-RUN unzip -q /tmp/source.zip -d /src
 WORKDIR /src/SH-Connect/backend-server
-RUN npm ci && npm run build && npm prune --omit=dev
+COPY SH-Connect/backend-server/package.json SH-Connect/backend-server/package-lock.json ./
+RUN npm ci
+COPY SH-Connect/backend-server/tsconfig.json ./
+COPY SH-Connect/backend-server/src ./src
+RUN npm run build && npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production PORT=10000 MEDIA_STORAGE_DIR=/app/var/media BACKUP_DIR=/app/var/backups

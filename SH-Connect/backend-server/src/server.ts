@@ -3,14 +3,13 @@ import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { config } from './config/env.js';
+import { config, isEmailConfigured } from './config/env.js';
 import { checkDatabaseHealth } from './db/pool.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { authRouter } from './routes/authRoutes.js';
 import { messagingRouter } from './routes/messagingRoutes.js';
 import { settingsRouter } from './routes/settingsRoutes.js';
 import { statusRouter } from './routes/statusRoutes.js';
-import { whatsappWebhookRouter } from './routes/whatsappWebhookRoutes.js';
 import { startBroadcastWorker } from './services/broadcastQueue.js';
 import { initFirebasePushOnly } from './services/pushService.js';
 import { createSocketServer } from './socket/socketServer.js';
@@ -25,8 +24,6 @@ app.use(
     credentials: true,
   })
 );
-// Preserve the raw request body for Meta signature verification.
-app.use('/api/v1/webhooks/whatsapp', express.raw({ type: 'application/json', limit: '2mb' }), whatsappWebhookRouter);
 app.use(express.json({ limit: '2mb' }));
 
 const otpLimiter = rateLimit({
@@ -42,6 +39,8 @@ app.get('/health', async (_req, res) => {
   res.status(dbOk ? 200 : 503).json({
     service: 'voxa-backend',
     status: dbOk ? 'ok' : 'degraded',
+    authentication: 'email-only',
+    emailConfigured: isEmailConfigured(),
   });
 });
 
@@ -52,7 +51,11 @@ app.get('/account-deletion', (_req, res) => {
   );
 });
 
-app.use('/api/v1/auth/whatsapp-otp', otpLimiter);
+app.use('/api/v1/auth/email-otp/request', otpLimiter);
+app.use('/api/v1/auth/email-otp/verify', rateLimit({
+  windowMs: 15 * 60 * 1000, max: 60, legacyHeaders: false, standardHeaders: true,
+  message: { message: 'Too many attempts. Please wait and try again.' },
+}));
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1', settingsRouter);
 app.use('/api/v1', statusRouter);

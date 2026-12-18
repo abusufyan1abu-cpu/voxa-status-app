@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
+  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,15 +22,19 @@ import { apiRequest, ApiError, normalizePhoneE164 } from '@/services/apiClient';
 import { keystore } from '@/storage/keystore';
 import { UserProfile } from '@/types/models';
 
-type RegistrationStep = 'phone' | 'whatsapp_otp' | 'email' | 'email_otp' | 'profile';
+type RegistrationStep = 'email' | 'email_otp' | 'profile';
 
 // Keep registration available for every country supported by libphonenumber-js.
 // The dial code is generated from the library so it stays aligned with E.164 validation.
+const names = (() => {
+  try { return new Intl.DisplayNames(['en'], { type: 'region' }); }
+  catch { return undefined; }
+})();
 const COUNTRY_OPTIONS: Array<{ code: CountryCode; dial: string; label: string }> = getCountries()
   .map((code) => ({
     code,
     dial: `+${getCountryCallingCode(code)}`,
-    label: `${code} (+${getCountryCallingCode(code)})`,
+    label: `${names?.of(code) || code} · ${code} (+${getCountryCallingCode(code)})`,
   }))
   .sort((a, b) => a.label.localeCompare(b.label));
 
@@ -36,15 +42,18 @@ export const RegistrationScreen: React.FC = () => {
   const { theme } = useAppTheme();
   const { setAuthenticatedUser } = useAuth();
 
-  const [step, setStep] = useState<RegistrationStep>('phone');
-  const [countryIndex, setCountryIndex] = useState(0);
+  const [step, setStep] = useState<RegistrationStep>('email');
+  const [countryIndex, setCountryIndex] = useState(() => COUNTRY_OPTIONS.findIndex(c => c.code === 'AE'));
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const [rawPhone, setRawPhone] = useState('');
-  const [normalizedPhone, setNormalizedPhone] = useState('');
   const [verificationSessionId, setVerificationSessionId] = useState('');
-  const [whatsappOtp, setWhatsappOtp] = useState('');
   const [resendSeconds, setResendSeconds] = useState(0);
 
   const [email, setEmail] = useState('');
+  const [showSecurity, setShowSecurity] = useState(false);
+  const [password, setPassword] = useState('');
+  const [pin, setPin] = useState('');
   const [emailOtp, setEmailOtp] = useState('');
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
@@ -64,118 +73,35 @@ export const RegistrationScreen: React.FC = () => {
 
   const selectedCountry = COUNTRY_OPTIONS[countryIndex];
 
-  const handleRequestWhatsAppOtp = async () => {
-    setErrorBanner(null);
-    const e164 = normalizePhoneE164(rawPhone, selectedCountry.code);
-    if (!e164) {
-      setErrorBanner('Enter a valid mobile phone number for the selected country.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await apiRequest<{
-        verificationSessionId: string;
-        expiresInSeconds: number;
-      }>(
-        '/api/v1/auth/whatsapp-otp/request',
-        {
-          method: 'POST',
-          body: JSON.stringify({ phoneE164: e164 }),
-        },
-        false
-      );
-      setNormalizedPhone(e164);
-      setVerificationSessionId(result.verificationSessionId);
-      setResendSeconds(60);
-      setStep('whatsapp_otp');
-    } catch (err) {
-      const apiErr = err as ApiError;
-      if (apiErr.code === 'META_NOT_CONFIGURED' || apiErr.code === 'BACKEND_NOT_CONFIGURED') {
-        setErrorBanner(
-          'Real WhatsApp OTP delivery is not configured yet. Set Meta WhatsApp Cloud API credentials on your VOXA backend server.'
-        );
-      } else {
-        setErrorBanner(apiErr.message || 'Unable to send WhatsApp verification code.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyWhatsAppOtp = async () => {
-    setErrorBanner(null);
-    if (whatsappOtp.trim().length !== 6) {
-      setErrorBanner('Enter the 6-digit OTP received in WhatsApp.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await apiRequest<{
-        existingAccount: boolean;
-        accessToken?: string;
-        refreshToken?: string;
-        deviceId?: string;
-        user?: UserProfile;
-      }>(
-        '/api/v1/auth/whatsapp-otp/verify',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            verificationSessionId,
-            phoneE164: normalizedPhone,
-            otpCode: whatsappOtp.trim(),
-          }),
-        },
-        false
-      );
-
-      if (res.existingAccount && res.accessToken && res.refreshToken && res.user && res.deviceId) {
-        await keystore.saveSession({
-          accessToken: res.accessToken,
-          refreshToken: res.refreshToken,
-          userId: res.user.id,
-          deviceId: res.deviceId,
-        });
-        setAuthenticatedUser(res.user);
-        return;
-      }
-
-      setStep('email');
-    } catch (err) {
-      const apiErr = err as ApiError;
-      setErrorBanner(apiErr.message || 'Invalid or expired WhatsApp OTP.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleRequestEmailOtp = async () => {
     setErrorBanner(null);
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
-      setErrorBanner('Enter a valid email address for account recovery and notifications.');
+      setErrorBanner('Enter a valid email address to sign in.');
       return;
     }
 
     setLoading(true);
     try {
-      await apiRequest(
+      const result = await apiRequest<{verificationSessionId: string}>(
         '/api/v1/auth/email-otp/request',
         {
           method: 'POST',
           body: JSON.stringify({
-            verificationSessionId,
             email: trimmedEmail,
           }),
         },
         false
       );
+      if (!result.verificationSessionId) throw new Error('The server is being updated. Please retry shortly.');
+      setVerificationSessionId(result.verificationSessionId);
+      setEmail(trimmedEmail);
+      setEmailOtp('');
+      setResendSeconds(60);
       setStep('email_otp');
     } catch (err) {
       const apiErr = err as ApiError;
-      setErrorBanner(apiErr.message || 'SMTP email delivery is not configured on backend.');
+      setErrorBanner(apiErr.message || 'Could not send an email code. Try again shortly.');
     } finally {
       setLoading(false);
     }
@@ -190,7 +116,10 @@ export const RegistrationScreen: React.FC = () => {
 
     setLoading(true);
     try {
-      await apiRequest(
+      const result = await apiRequest<
+        | { existingAccount: true; accessToken: string; refreshToken: string; deviceId: string; user: UserProfile }
+        | { existingAccount: false; verificationSessionId: string }
+      >(
         '/api/v1/auth/email-otp/verify',
         {
           method: 'POST',
@@ -198,13 +127,31 @@ export const RegistrationScreen: React.FC = () => {
             verificationSessionId,
             email: email.trim().toLowerCase(),
             otpCode: emailOtp.trim(),
+            password: showSecurity && password ? password : undefined,
+            twoStepPin: showSecurity && pin ? pin : undefined,
           }),
         },
         false
       );
+      if (result.existingAccount) {
+        await keystore.saveSession({
+          accessToken: result.accessToken, refreshToken: result.refreshToken,
+          userId: result.user.id, deviceId: result.deviceId,
+        });
+        setAuthenticatedUser(result.user);
+        return;
+      }
+      if (!result.verificationSessionId) throw new Error('Please update the server and request a fresh code.');
+      setVerificationSessionId(result.verificationSessionId);
+      setPassword('');
+      setPin('');
       setStep('profile');
     } catch (err) {
       const apiErr = err as ApiError;
+      if (apiErr.code === 'EXTRA_SECURITY') {
+        setShowSecurity(true);
+        setEmailOtp('');
+      }
       setErrorBanner(apiErr.message || 'Email OTP verification failed.');
     } finally {
       setLoading(false);
@@ -230,8 +177,13 @@ export const RegistrationScreen: React.FC = () => {
 
   const handleCompleteRegistration = async () => {
     setErrorBanner(null);
-    if (!fullName.trim() || username.trim().length < 3) {
-      setErrorBanner('Full name and a unique username (min 3 characters) are required.');
+    const normalizedPhone = normalizePhoneE164(rawPhone, selectedCountry.code);
+    if (!normalizedPhone) {
+      setErrorBanner('Enter a valid phone number and check your country code.');
+      return;
+    }
+    if (fullName.trim().length < 2 || !/^[a-z0-9_]{3,40}$/i.test(username.trim())) {
+      setErrorBanner('Enter your full name and a username of 3–40 letters, numbers or underscores.');
       return;
     }
 
@@ -276,14 +228,14 @@ export const RegistrationScreen: React.FC = () => {
   };
 
   return (
-    <ScrollView
+    <ScrollView keyboardShouldPersistTaps="handled"
       contentContainerStyle={[styles.scrollContent, { backgroundColor: theme.colors.background }]}
     >
       <View style={styles.header}>
         <VoxaLogo size={56} />
         <Text style={[styles.title, { color: theme.colors.textPrimary }]}>VOXA</Text>
         <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
-          Account Registration &amp; Verification
+          Sign in or create an account
         </Text>
       </View>
 
@@ -298,8 +250,7 @@ export const RegistrationScreen: React.FC = () => {
             Backend Server Awaiting Configuration
           </Text>
           <Text style={[styles.noticeText, { color: theme.colors.textSecondary }]}>
-            Set EXPO_PUBLIC_API_BASE_URL in .env to connect to your independent VOXA backend
-            with Meta WhatsApp Cloud API credentials.
+            The VOXA server address is missing.
           </Text>
         </View>
       )}
@@ -315,125 +266,23 @@ export const RegistrationScreen: React.FC = () => {
         </View>
       )}
 
-      {step === 'phone' && (
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 1 of 4 · WhatsApp Number</Text>
-          <Text style={[styles.cardTitle, { color: theme.colors.textPrimary }]}>
-            Verify your WhatsApp mobile number
-          </Text>
-          <Text style={[styles.helperText, { color: theme.colors.textSecondary }]}>
-            VOXA delivers a 6-digit verification code directly to your WhatsApp account via
-            Meta WhatsApp Business Cloud API.
-          </Text>
-
-          <TouchableOpacity
-            style={[styles.input, { borderColor: theme.colors.border, justifyContent: 'center' }]}
-            onPress={() => setCountryIndex((prev) => (prev + 1) % COUNTRY_OPTIONS.length)}
-          >
-            <Text style={{ color: theme.colors.textPrimary }}>{selectedCountry.label}</Text>
-          </TouchableOpacity>
-
-          <TextInput
-            value={rawPhone}
-            onChangeText={setRawPhone}
-            keyboardType="phone-pad"
-            placeholder="Mobile phone number"
-            placeholderTextColor={theme.colors.textMuted}
-            style={[
-              styles.input,
-              {
-                borderColor: theme.colors.border,
-                color: theme.colors.textPrimary,
-                backgroundColor: theme.colors.surfaceSecondary,
-              },
-            ]}
-          />
-
-          <TouchableOpacity
-            disabled={loading}
-            onPress={handleRequestWhatsAppOtp}
-            style={[styles.primaryButton, { backgroundColor: theme.colors.emerald }]}
-          >
-            {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <Text style={styles.primaryButtonText}>Send WhatsApp OTP</Text>
-            )}
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {step === 'whatsapp_otp' && (
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 2 of 4 · WhatsApp Code</Text>
-          <Text style={[styles.cardTitle, { color: theme.colors.textPrimary }]}>
-            Enter WhatsApp OTP sent to {normalizedPhone}
-          </Text>
-          <Text style={[styles.helperText, { color: theme.colors.textSecondary }]}>
-            Code expires in 5 minutes. Single-use verification.
-          </Text>
-
-          <TextInput
-            value={whatsappOtp}
-            onChangeText={setWhatsappOtp}
-            keyboardType="number-pad"
-            maxLength={6}
-            placeholder="6-digit OTP"
-            placeholderTextColor={theme.colors.textMuted}
-            style={[
-              styles.input,
-              {
-                borderColor: theme.colors.border,
-                color: theme.colors.textPrimary,
-                backgroundColor: theme.colors.surfaceSecondary,
-                letterSpacing: 6,
-                textAlign: 'center',
-                fontSize: 20,
-              },
-            ]}
-          />
-
-          <TouchableOpacity
-            disabled={loading}
-            onPress={handleVerifyWhatsAppOtp}
-            style={[styles.primaryButton, { backgroundColor: theme.colors.emerald }]}
-          >
-            {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <Text style={styles.primaryButtonText}>Verify Mobile Number</Text>
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            disabled={resendSeconds > 0 || loading}
-            onPress={handleRequestWhatsAppOtp}
-            style={styles.linkButton}
-          >
-            <Text style={{ color: resendSeconds > 0 ? theme.colors.textMuted : theme.colors.emerald }}>
-              {resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : 'Resend WhatsApp OTP'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
       {step === 'email' && (
         <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 3 of 4 · Email Verification</Text>
+          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 1 of 3 · Email</Text>
           <Text style={[styles.cardTitle, { color: theme.colors.textPrimary }]}>
-            Verify your recovery email address
+            Enter your email address
           </Text>
           <Text style={[styles.helperText, { color: theme.colors.textSecondary }]}>
-            Your email remains private by default and is used strictly for account recovery and
-            security notifications.
+            We’ll email you a six-digit code. If you already have an account, the code signs you in.
           </Text>
 
           <TextInput
             value={email}
+            editable={!loading}
             onChangeText={setEmail}
             keyboardType="email-address"
             autoCapitalize="none"
-            placeholder="name@company.com"
+            placeholder="name@example.com"
             placeholderTextColor={theme.colors.textMuted}
             style={[
               styles.input,
@@ -461,7 +310,7 @@ export const RegistrationScreen: React.FC = () => {
 
       {step === 'email_otp' && (
         <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 3 of 4 · Confirm Email</Text>
+          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 2 of 3 · Confirm Email</Text>
           <Text style={[styles.cardTitle, { color: theme.colors.textPrimary }]}>
             Enter code sent to {email}
           </Text>
@@ -484,6 +333,17 @@ export const RegistrationScreen: React.FC = () => {
             ]}
           />
 
+          <TouchableOpacity onPress={() => setShowSecurity(!showSecurity)} style={styles.linkButton}>
+            <Text style={{color: theme.colors.emerald}}>{showSecurity ? 'Hide extra security' : 'Have a VOXA password or PIN?'}</Text>
+          </TouchableOpacity>
+          {showSecurity && <>
+            <TextInput secureTextEntry autoCapitalize="none" autoCorrect={false} placeholder="VOXA password, if enabled"
+              value={password} onChangeText={setPassword} placeholderTextColor={theme.colors.textMuted}
+              style={[styles.input, {color: theme.colors.textPrimary, borderColor: theme.colors.border}]}/>
+            <TextInput secureTextEntry keyboardType="number-pad" maxLength={6} placeholder="Two-step PIN, if enabled"
+              value={pin} onChangeText={setPin} placeholderTextColor={theme.colors.textMuted}
+              style={[styles.input, {color: theme.colors.textPrimary, borderColor: theme.colors.border}]}/>
+          </>}
           <TouchableOpacity
             disabled={loading}
             onPress={handleVerifyEmailOtp}
@@ -495,13 +355,62 @@ export const RegistrationScreen: React.FC = () => {
               <Text style={styles.primaryButtonText}>Verify Email</Text>
             )}
           </TouchableOpacity>
+          <TouchableOpacity disabled={loading || resendSeconds > 0} onPress={handleRequestEmailOtp} style={styles.linkButton}>
+            <Text style={{color: theme.colors.emerald}}>{resendSeconds > 0 ? 'Resend in ' + resendSeconds + 's' : 'Send a new code'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity disabled={loading} onPress={() => { setStep('email'); setPassword(''); setPin(''); setShowSecurity(false); setErrorBanner(null); }} style={styles.linkButton}>
+            <Text style={{color: theme.colors.textSecondary}}>Change email</Text>
+          </TouchableOpacity>
         </View>
       )}
 
       {step === 'profile' && (
         <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 4 of 4 · Business Profile</Text>
+          <Text style={[styles.stepLabel, { color: theme.colors.emerald }]}>Step 3 of 3 · Profile</Text>
           <Text style={[styles.cardTitle, { color: theme.colors.textPrimary }]}>Complete your profile</Text>
+          <Text style={[styles.helperText, {color: theme.colors.textSecondary}]}>
+            Email verified. People who have your number can find your VOXA profile. Your phone number is not verified or used to sign in.
+          </Text>
+          <TouchableOpacity
+            style={[styles.input, { borderColor: theme.colors.border, justifyContent: 'center' }]}
+            onPress={() => { setSearch(""); setPickerOpen(true); }}
+          >
+            <Text style={{ color: theme.colors.textPrimary }}>{selectedCountry.label}  ▾</Text>
+          </TouchableOpacity>
+
+          <TextInput
+            value={rawPhone}
+            onChangeText={setRawPhone}
+            keyboardType="phone-pad"
+            placeholder="Mobile phone number"
+            placeholderTextColor={theme.colors.textMuted}
+            style={[
+              styles.input,
+              {
+                borderColor: theme.colors.border,
+                color: theme.colors.textPrimary,
+                backgroundColor: theme.colors.surfaceSecondary,
+              },
+            ]}
+          />
+
+
+          <Modal visible={pickerOpen} onRequestClose={() => setPickerOpen(false)} animationType="slide">
+            <View style={{flex: 1, padding: 20, paddingTop: 44, backgroundColor: theme.colors.surface}}>
+              <TouchableOpacity style={styles.linkButton} onPress={() => setPickerOpen(false)}>
+                <Text style={{color: theme.colors.emerald}}>Close country list</Text>
+              </TouchableOpacity>
+              <TextInput value={search} onChangeText={setSearch} placeholder="Country or dial code"
+                placeholderTextColor={theme.colors.textMuted} style={[styles.input, {borderColor: theme.colors.border, color: theme.colors.textPrimary}]}/>
+              <FlatList keyboardShouldPersistTaps="handled" keyExtractor={item => item.code}
+                data={COUNTRY_OPTIONS.filter(c => c.label.toLowerCase().includes(search.trim().toLowerCase()))}
+                renderItem={({item}) => (
+                  <TouchableOpacity style={{paddingVertical: 14}} onPress={() => { setCountryIndex(COUNTRY_OPTIONS.indexOf(item)); setPickerOpen(false); }}>
+                    <Text style={{fontSize: 16, color: theme.colors.textPrimary}}>{item.label}</Text>
+                  </TouchableOpacity>
+                )}/>
+            </View>
+          </Modal>
 
           <TouchableOpacity onPress={handlePickAvatar} style={styles.avatarPicker}>
             {avatarUri ? (
@@ -569,6 +478,9 @@ export const RegistrationScreen: React.FC = () => {
             ) : (
               <Text style={styles.primaryButtonText}>Finish &amp; Open VOXA</Text>
             )}
+          </TouchableOpacity>
+          <TouchableOpacity disabled={loading} style={styles.linkButton} onPress={() => {setStep('email'); setErrorBanner(null);}}>
+            <Text style={{color: theme.colors.emerald}}>Start again with a new email code</Text>
           </TouchableOpacity>
         </View>
       )}

@@ -56,7 +56,7 @@ export const ProfileScreen: React.FC = () => {
           @{user?.username || 'username'}
         </Text>
         <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
-          Verified Mobile: {user?.phoneE164 || 'Not connected'}
+          Contact number (unverified): {user?.phoneE164 || 'Not connected'}
         </Text>
         <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
           Private Recovery Email: {user?.email || 'Not set'} (Hidden from other users)

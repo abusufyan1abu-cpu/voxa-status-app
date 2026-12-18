@@ -1,3 +1,6 @@
+import type { PoolClient } from 'pg';
+import { isValidPhoneNumber } from 'libphonenumber-js';
+import { consumeEmailProof } from '../services/emailOtpService.js';
 import crypto from 'crypto';
 import express from 'express';
 import { z } from 'zod';
@@ -14,11 +17,12 @@ import { hashSecretArgon2id, verifySecretArgon2id } from '../services/passwordSe
 export const settingsRouter = express.Router();
 
 // Helper: verify user re-authentication if password or two-step PIN is configured
-async function verifySensitiveReauth(
+export async function verifySensitiveReauth(
   userId: string,
-  opts: { password?: string; twoStepPin?: string }
+  opts: { password?: string; twoStepPin?: string },
+  db: PoolClient | typeof pool = pool
 ): Promise<{ ok: boolean; reason?: string }> {
-  const rowRes = await pool.query<{
+  const rowRes = await db.query<{
     password_hash: string | null;
     two_step_enabled: boolean;
     two_step_pin_hash: string | null;
@@ -47,13 +51,13 @@ async function verifySensitiveReauth(
     if (!validPin) {
       const nextAttempts = (u.two_step_attempts || 0) + 1;
       const lockUntil = nextAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
-      await pool.query(
+      await db.query(
         `UPDATE users SET two_step_attempts = $1, two_step_locked_until = $2 WHERE id = $3`,
         [nextAttempts, lockUntil, userId]
       );
       return { ok: false, reason: 'Incorrect two-step verification PIN.' };
     }
-    await pool.query(
+    await db.query(
       `UPDATE users SET two_step_attempts = 0, two_step_locked_until = NULL WHERE id = $1`,
       [userId]
     );
@@ -222,14 +226,13 @@ settingsRouter.patch('/account/username', async (req: AuthenticatedRequest, res)
 
 settingsRouter.post('/account/phone-change', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
-    verificationSessionId: z.string().uuid(),
-    newPhoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/),
+    newPhoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/).refine(n => isValidPhoneNumber(n)),
     currentPassword: z.string().optional(),
     twoStepPin: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ message: 'Valid verified phone payload required.' });
+    res.status(400).json({ message: 'Enter a valid international contact number.' });
     return;
   }
 
@@ -242,16 +245,6 @@ settingsRouter.post('/account/phone-change', async (req: AuthenticatedRequest, r
     return;
   }
 
-  const otpCheck = await pool.query(
-    `SELECT 1 FROM otp_verifications
-     WHERE verification_session_id = $1 AND phone_e164 = $2 AND is_used = TRUE AND verified_at IS NOT NULL`,
-    [parsed.data.verificationSessionId, parsed.data.newPhoneE164]
-  );
-  if (!otpCheck.rows[0]) {
-    res.status(403).json({ message: 'New phone number must complete WhatsApp OTP verification first.' });
-    return;
-  }
-
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -260,14 +253,17 @@ settingsRouter.post('/account/phone-change', async (req: AuthenticatedRequest, r
       [parsed.data.newPhoneE164, sha256(parsed.data.newPhoneE164), req.auth!.userId]
     );
     await client.query(
-      `INSERT INTO verified_phone_numbers (user_id, phone_e164) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [req.auth!.userId, parsed.data.newPhoneE164]
+      `DELETE FROM verified_phone_numbers WHERE user_id=$1`, [req.auth!.userId]
+    );
+    await client.query(
+      `DELETE FROM user_contacts WHERE contact_user_id=$1 AND phone_sha256<>$2`,
+      [req.auth!.userId, sha256(parsed.data.newPhoneE164)]
     );
     await client.query('COMMIT');
-    res.json({ updated: true, phoneE164: parsed.data.newPhoneE164 });
+    res.json({ updated: true, phoneE164: parsed.data.newPhoneE164, phoneVerified: false });
   } catch (err) {
     await client.query('ROLLBACK');
-    res.status(409).json({ message: (err as Error).message });
+    res.status(409).json({ message: 'Contact number unavailable.' });
   } finally {
     client.release();
   }
@@ -276,7 +272,9 @@ settingsRouter.post('/account/phone-change', async (req: AuthenticatedRequest, r
 settingsRouter.post('/account/email-change', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     verificationSessionId: z.string().uuid(),
-    newEmail: z.string().email(),
+    newEmail: z.string().trim().email().max(255),
+    password: z.string().max(128).optional(),
+    twoStepPin: z.string().max(6).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -284,20 +282,26 @@ settingsRouter.post('/account/email-change', async (req: AuthenticatedRequest, r
     return;
   }
   const emailLower = parsed.data.newEmail.toLowerCase();
-  const verified = await pool.query(
-    `SELECT 1 FROM email_verifications
-     WHERE verification_session_id = $1 AND email = $2 AND verified_at IS NOT NULL`,
-    [parsed.data.verificationSessionId, emailLower]
-  );
-  if (!verified.rows[0]) {
-    res.status(403).json({ message: 'Email verification code must be confirmed before changing email.' });
+  const reauth = await verifySensitiveReauth(req.auth!.userId, parsed.data);
+  if (!reauth.ok) {
+    res.status(403).json({message: reauth.reason});
     return;
   }
-  await pool.query(
-    `UPDATE users SET email = $1, email_verified = TRUE, updated_at = NOW() WHERE id = $2`,
-    [emailLower, req.auth!.userId]
-  );
-  res.json({ updated: true, email: emailLower });
+  try {
+    const changed = await pool.query(
+      `WITH proof AS (${consumeEmailProof})
+       UPDATE users SET email=$2, email_verified=TRUE, updated_at=NOW()
+       WHERE id=$3 AND EXISTS(SELECT 1 FROM proof) RETURNING id`,
+      [parsed.data.verificationSessionId, emailLower, req.auth!.userId]
+    );
+    if (!changed.rowCount) {
+      res.status(403).json({message: 'Confirm the new email address first.'});
+      return;
+    }
+    res.json({updated:true, email:emailLower});
+  } catch {
+    res.status(409).json({message: 'Email address unavailable.'});
+  }
 });
 
 settingsRouter.put('/account/password', async (req: AuthenticatedRequest, res) => {

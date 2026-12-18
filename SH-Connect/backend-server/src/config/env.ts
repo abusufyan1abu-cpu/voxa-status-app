@@ -43,6 +43,8 @@ export const config = {
     appSecret: process.env.META_APP_SECRET || '',
     webhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN || '',
   },
+  brevoApiKey: process.env.BREVO_API_KEY || '',
+  emailFrom: process.env.EMAIL_FROM || process.env.SMTP_FROM || '',
   smtp: {
     host: process.env.SMTP_HOST || '',
     port: Number(process.env.SMTP_PORT || 587),
@@ -67,4 +69,8 @@ export function isMetaWhatsAppConfigured(): boolean {
 
 export function isSmtpConfigured(): boolean {
   return Boolean(config.smtp.host && config.smtp.user && config.smtp.pass);
+}
+
+export function isEmailConfigured(): boolean {
+  return config.brevoApiKey ? Boolean(config.emailFrom) : isSmtpConfigured();
 }

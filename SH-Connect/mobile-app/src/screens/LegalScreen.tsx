@@ -19,11 +19,11 @@ export const LegalScreen: React.FC<Props> = ({ route }) => {
       : doc === 'support'
       ? {
           title: 'Help & Support',
-          body: 'Contact your organization administrator or VOXA support team for account recovery, WhatsApp OTP configuration, or server connectivity assistance.',
+          body: 'Contact your organization administrator or VOXA support team for account recovery, email codes, or server connectivity assistance.',
         }
       : {
           title: 'VOXA Privacy Policy',
-          body: 'VOXA stores your verified mobile number, private recovery email, and messages on your independent VOXA backend infrastructure. Email addresses are never publicly exposed. You may delete your account and associated personal data at any time from Settings > Delete Account.',
+          body: 'VOXA stores your unverified contact number, private sign-in email, and messages on your independent VOXA backend infrastructure. Email addresses are never publicly exposed. You may delete your account and associated personal data at any time from Settings > Delete Account.',
         };
 
   return (

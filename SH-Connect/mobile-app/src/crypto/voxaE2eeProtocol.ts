@@ -1,3 +1,4 @@
+import './nativeRandom';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { gcm } from '@noble/ciphers/aes';
 import { randomBytes } from '@noble/ciphers/webcrypto';

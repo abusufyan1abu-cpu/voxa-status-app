@@ -11,7 +11,7 @@ export interface ContactSyncResult {
   unregistered: SyncedContact[];
 }
 
-export async function syncDeviceContacts(defaultCountry: CountryCode = 'US'): Promise<ContactSyncResult> {
+export async function syncDeviceContacts(defaultCountry: CountryCode): Promise<ContactSyncResult> {
   const { status } = await Contacts.requestPermissionsAsync();
   if (status !== 'granted') {
     return {
@@ -48,24 +48,23 @@ export async function syncDeviceContacts(defaultCountry: CountryCode = 'US'): Pr
     }
   }
 
-  // Send only SHA-256 hashes to prevent bulk phone-number enumeration
-  const response = await apiRequest<{
-    matches: Array<{
-      phoneHash: string;
-      registeredUserId: string;
-      username: string;
-      avatarUrl?: string | null;
-      bio?: string | null;
-      isBlocked: boolean;
-    }>;
-  }>('/api/v1/contacts/sync', {
-    method: 'POST',
-    body: JSON.stringify({
-      hashes: phoneEntries.map((p) => p.phoneHash),
-    }),
-  });
-
-  const matchByHash = new Map(response.matches.map((m) => [m.phoneHash, m]));
+  // Keep address book names and raw numbers on the device.
+  type Match = {
+    phoneHash: string;
+    registeredUserId: string;
+    username: string;
+    avatarUrl?: string | null;
+    bio?: string | null;
+    isBlocked: boolean;
+  };
+  const matchByHash = new Map<string, Match>();
+  for (let offset = 0; offset < phoneEntries.length; offset += 5000) {
+    const response = await apiRequest<{ matches: Match[] }>('/api/v1/contacts/sync', {
+      method: 'POST',
+      body: JSON.stringify({ hashes: phoneEntries.slice(offset, offset + 5000).map(p => p.phoneHash) }),
+    });
+    for (const match of response.matches) matchByHash.set(match.phoneHash, match);
+  }
   const allSynced: SyncedContact[] = phoneEntries.map((entry) => {
     const match = matchByHash.get(entry.phoneHash);
     return {

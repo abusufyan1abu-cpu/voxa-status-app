@@ -1,6 +1,7 @@
+import type { PoolClient } from 'pg';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { config, isSmtpConfigured } from '../config/env.js';
+import { config, isEmailConfigured } from '../config/env.js';
 import { pool } from '../db/pool.js';
 
 function hmacEmailOtp(email: string, code: string): string {
@@ -10,82 +11,81 @@ function hmacEmailOtp(email: string, code: string): string {
     .digest('hex');
 }
 
-export async function requestEmailOtp(
-  verificationSessionId: string,
-  email: string
-): Promise<void> {
-  if (!isSmtpConfigured()) {
-    const err = new Error(
-      'SMTP email service is not yet configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS on the backend.'
-    ) as Error & { code?: string; status?: number };
-    err.code = 'SMTP_NOT_CONFIGURED';
-    err.status = 503;
-    throw err;
+export async function requestEmailOtp(email: string) {
+  if (!isEmailConfigured()) {
+    throw Object.assign(new Error('Email delivery is not configured yet.'), {status: 503});
   }
 
-  const normalizedEmail = email.trim().toLowerCase();
+  const session = crypto.randomUUID();
   const code = crypto.randomInt(100000, 1000000).toString();
-  const otpHmac = hmacEmailOtp(normalizedEmail, code);
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-  const transporter = nodemailer.createTransport({
-    host: config.smtp.host,
-    port: config.smtp.port,
-    secure: config.smtp.port === 465,
-    auth: {
-      user: config.smtp.user,
-      pass: config.smtp.pass,
-    },
-  });
-
-  await transporter.sendMail({
-    from: config.smtp.from,
-    to: normalizedEmail,
-    subject: 'VOXA Email Verification Code',
-    text: `Your VOXA verification code is ${code}. It expires in 10 minutes.`,
-  });
-
-  await pool.query(
-    `INSERT INTO email_verifications (verification_session_id, email, otp_hmac, expires_at)
-     VALUES ($1, $2, $3, $4)`,
-    [verificationSessionId, normalizedEmail, otpHmac, expiresAt]
-  );
-}
-
-export async function verifyEmailOtp(
-  verificationSessionId: string,
-  email: string,
-  otpCode: string
-): Promise<boolean> {
-  const normalizedEmail = email.trim().toLowerCase();
-  const res = await pool.query<{
-    id: string;
-    otp_hmac: string;
-    attempts: number;
-    expires_at: Date;
-    verified_at: Date | null;
-  }>(
-    `SELECT id, otp_hmac, attempts, expires_at, verified_at
-     FROM email_verifications
-     WHERE verification_session_id = $1 AND email = $2
-     ORDER BY created_at DESC LIMIT 1`,
-    [verificationSessionId, normalizedEmail]
-  );
-
-  const row = res.rows[0];
-  if (!row || row.verified_at || row.attempts >= 5 || new Date(row.expires_at) < new Date()) {
-    return false;
+  const normalized = email.trim().toLowerCase();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [normalized]);
+    const recent = await client.query(
+      `SELECT 1 FROM email_verifications WHERE email=$1 AND created_at > NOW() - INTERVAL '60 seconds'`,
+      [normalized]
+    );
+    if (recent.rowCount) throw Object.assign(new Error('Wait a minute before requesting another code.'), {status: 429});
+    await client.query(
+      `DELETE FROM email_verifications WHERE email=$1 AND (verified_at IS NULL OR expires_at <= NOW())`,
+      [normalized]
+    );
+    await client.query(
+      `INSERT INTO email_verifications (verification_session_id, email, otp_hmac, expires_at)
+       VALUES ($1, $2, $3, NOW() + INTERVAL '10 minutes')`,
+      [session, normalized, hmacEmailOtp(normalized, code)]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 
-  const expected = Buffer.from(row.otp_hmac, 'hex');
-  const provided = Buffer.from(hmacEmailOtp(normalizedEmail, otpCode), 'hex');
-  const ok = expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
-
-  if (!ok) {
-    await pool.query(`UPDATE email_verifications SET attempts = attempts + 1 WHERE id = $1`, [row.id]);
-    return false;
+  const subject = 'Your VOXA sign-in code';
+  const text = `Your VOXA verification code is ${code}. It expires in 10 minutes. Never share it with anyone.`;
+  try {
+    if (config.brevoApiKey) {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': config.brevoApiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({sender: {name: 'VOXA', email: config.emailFrom}, to: [{email: normalized}], subject, textContent: text}),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error('Delivery failed');
+    } else {
+      const transport = nodemailer.createTransport({
+        host: config.smtp.host, port: config.smtp.port, secure: config.smtp.port === 465,
+        requireTLS: true, connectionTimeout: 12000, socketTimeout: 15000,
+        auth: {user: config.smtp.user, pass: config.smtp.pass},
+      });
+      await transport.sendMail({from: config.smtp.from, to: normalized, subject, text});
+    }
+  } catch {
+    await pool.query('DELETE FROM email_verifications WHERE verification_session_id=$1', [session]);
+    throw Object.assign(new Error('Could not send your email code. Please try later.'), {status: 502});
   }
-
-  await pool.query(`UPDATE email_verifications SET verified_at = NOW() WHERE id = $1`, [row.id]);
-  return true;
+  return session;
 }
+
+// Exchange the challenge for a new, short-lived proof known only to the person who entered the code.
+export async function verifyEmailOtp(session: string, email: string, code: string, db: PoolClient) {
+  const proof = crypto.randomUUID();
+  const result = await db.query(
+    `UPDATE email_verifications SET attempts=attempts+1,
+        verified_at=CASE WHEN otp_hmac=$3 THEN NOW() END,
+        verification_session_id=CASE WHEN otp_hmac=$3 THEN $4::uuid ELSE verification_session_id END,
+        expires_at=CASE WHEN otp_hmac=$3 THEN NOW()+INTERVAL '15 minutes' ELSE expires_at END
+      WHERE verification_session_id=$1 AND email=$2 AND verified_at IS NULL
+        AND attempts<5 AND expires_at>NOW() RETURNING verified_at`,
+    [session, email, hmacEmailOtp(email, code), proof]
+  );
+  return result.rows[0]?.verified_at ? proof : null;
+}
+
+export const consumeEmailProof = `DELETE FROM email_verifications
+  WHERE verification_session_id=$1 AND email=$2 AND verified_at IS NOT NULL
+    AND expires_at>NOW() RETURNING id`;

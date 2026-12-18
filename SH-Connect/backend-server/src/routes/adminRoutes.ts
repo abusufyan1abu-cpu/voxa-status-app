@@ -4,7 +4,7 @@ import path from 'path';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { config, isMetaWhatsAppConfigured, isSmtpConfigured } from '../config/env.js';
+import { config, isEmailConfigured, isSmtpConfigured } from '../config/env.js';
 import { checkDatabaseHealth, pool } from '../db/pool.js';
 import { requireOwnerAdmin, verifyOwnerPasscode } from '../middleware/auth.js';
 import { broadcastQueue } from '../services/broadcastQueue.js';
@@ -59,7 +59,7 @@ adminRouter.get('/overview', async (_req, res) => {
   res.json({
     serverStatus: 'online',
     databaseStatus: dbHealthy ? 'connected' : 'offline',
-    otpDeliveryStatus: isMetaWhatsAppConfigured() ? 'meta_configured' : 'awaiting_meta_credentials',
+    otpDeliveryStatus: isEmailConfigured() ? 'email_configured' : 'awaiting_email_credentials',
     smtpStatus: isSmtpConfigured() ? 'smtp_configured' : 'awaiting_smtp_credentials',
     callSignalingStatus: config.turnServerUrl ? 'coturn_configured' : 'stun_only_or_unconfigured',
     totalUsers: userStats.rows[0]?.total || 0,
