@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { CountryCode } from 'libphonenumber-js';
+import { CountryCode, getCountries, getCountryCallingCode } from 'libphonenumber-js';
 import { VoxaLogo } from '@/components/VoxaLogo';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
@@ -22,14 +22,15 @@ import { UserProfile } from '@/types/models';
 
 type RegistrationStep = 'phone' | 'whatsapp_otp' | 'email' | 'email_otp' | 'profile';
 
-const COUNTRY_OPTIONS: Array<{ code: CountryCode; dial: string; label: string }> = [
-  { code: 'US', dial: '+1', label: 'United States (+1)' },
-  { code: 'GB', dial: '+44', label: 'United Kingdom (+44)' },
-  { code: 'AE', dial: '+971', label: 'UAE (+971)' },
-  { code: 'IN', dial: '+91', label: 'India (+91)' },
-  { code: 'PK', dial: '+92', label: 'Pakistan (+92)' },
-  { code: 'SA', dial: '+966', label: 'Saudi Arabia (+966)' },
-];
+// Keep registration available for every country supported by libphonenumber-js.
+// The dial code is generated from the library so it stays aligned with E.164 validation.
+const COUNTRY_OPTIONS: Array<{ code: CountryCode; dial: string; label: string }> = getCountries()
+  .map((code) => ({
+    code,
+    dial: `+${getCountryCallingCode(code)}`,
+    label: `${code} (+${getCountryCallingCode(code)})`,
+  }))
+  .sort((a, b) => a.label.localeCompare(b.label));
 
 export const RegistrationScreen: React.FC = () => {
   const { theme } = useAppTheme();

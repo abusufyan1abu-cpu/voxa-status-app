@@ -75,7 +75,11 @@
     "extra": {
       "privacyPolicyUrl": "https://voxa.example.com/privacy-policy",
       "termsUrl": "https://voxa.example.com/terms",
-      "accountDeletionUrl": "https://voxa.example.com/account-deletion"
-    }
+      "accountDeletionUrl": "https://voxa.example.com/account-deletion",
+      "eas": {
+        "projectId": "34e7f101-c4f9-4f13-8759-2162f6ce62d7"
+      }
+    },
+    "owner": "sufyan143abu"
   }
 }
