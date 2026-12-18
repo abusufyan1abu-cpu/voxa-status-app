@@ -10,6 +10,7 @@ import { authRouter } from './routes/authRoutes.js';
 import { messagingRouter } from './routes/messagingRoutes.js';
 import { settingsRouter } from './routes/settingsRoutes.js';
 import { statusRouter } from './routes/statusRoutes.js';
+import { whatsappWebhookRouter } from './routes/whatsappWebhookRoutes.js';
 import { startBroadcastWorker } from './services/broadcastQueue.js';
 import { initFirebasePushOnly } from './services/pushService.js';
 import { createSocketServer } from './socket/socketServer.js';
@@ -24,6 +25,8 @@ app.use(
     credentials: true,
   })
 );
+// Preserve the raw request body for Meta signature verification.
+app.use('/api/v1/webhooks/whatsapp', express.raw({ type: 'application/json', limit: '2mb' }), whatsappWebhookRouter);
 app.use(express.json({ limit: '2mb' }));
 
 const otpLimiter = rateLimit({

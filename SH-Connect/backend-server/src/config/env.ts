@@ -40,6 +40,7 @@ export const config = {
     phoneNumberId: process.env.META_PHONE_NUMBER_ID || '',
     accessToken: process.env.META_ACCESS_TOKEN || '',
     authTemplateName: process.env.META_AUTH_TEMPLATE_NAME || '',
+    appSecret: process.env.META_APP_SECRET || '',
     webhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN || '',
   },
   smtp: {
