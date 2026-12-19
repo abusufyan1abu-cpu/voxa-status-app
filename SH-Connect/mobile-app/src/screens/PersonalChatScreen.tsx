@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -121,16 +121,20 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const peerUserId = conversation.peerUserId;
     navigation.setOptions({
       title: conversation.title,
       headerRight: () => (
         <View style={styles.headerActions}>
-          <TouchableOpacity onPress={() => setSearchOpen((v) => !v)}>
-            <Search size={19} color="#FFFFFF" />
+          <TouchableOpacity style={styles.headerAction} accessibilityRole="button"
+            accessibilityLabel="Search chat" onPress={() => setSearchOpen((v) => !v)}>
+            <Search size={20} color={theme.colors.textPrimary} />
           </TouchableOpacity>
           <TouchableOpacity
+            style={styles.headerAction}
+            accessibilityRole="button"
+            accessibilityLabel="Audio call"
             disabled={!peerUserId}
             onPress={() =>
               peerUserId &&
@@ -142,9 +146,12 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               })
             }
           >
-            <Phone size={19} color="#FFFFFF" />
+            <Phone size={22} color={theme.colors.textPrimary} />
           </TouchableOpacity>
           <TouchableOpacity
+            style={styles.headerAction}
+            accessibilityRole="button"
+            accessibilityLabel="Video call"
             disabled={!peerUserId}
             onPress={() =>
               peerUserId &&
@@ -156,20 +163,25 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               })
             }
           >
-            <Video size={19} color="#FFFFFF" />
+            <Video size={22} color={theme.colors.textPrimary} />
           </TouchableOpacity>
           <TouchableOpacity
+            style={styles.headerAction}
+            accessibilityRole="button"
+            accessibilityLabel="Verify security"
             onPress={async () => {
               await refreshSafetyNumber();
               setSecurityModalOpen(true);
             }}
           >
-            <ShieldCheck size={19} color="#34D399" />
+            <ShieldCheck size={20} color={theme.colors.emerald} />
           </TouchableOpacity>
         </View>
       ),
     });
+  }, [navigation, conversation.title, conversation.peerUserId, theme.colors.textPrimary, theme.colors.emerald]);
 
+  useEffect(() => {
     loadMessages();
     refreshSafetyNumber();
     socketService.setListeners({
@@ -511,7 +523,8 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  headerActions: { flexDirection: 'row', gap: 14, marginRight: 6 },
+  headerActions: { flexDirection: 'row', alignItems: 'center' },
+  headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 44 },
   list: { padding: 14, gap: 8 },
   e2eeNotice: {
