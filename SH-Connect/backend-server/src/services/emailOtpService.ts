@@ -48,7 +48,25 @@ export async function requestEmailOtp(email: string) {
   const subject = 'Your VOXA sign-in code';
   const text = `Your VOXA verification code is ${code}. It expires in 10 minutes. Never share it with anyone.`;
   try {
-    if (config.brevoApiKey) {
+    if (config.mailjetApiKey) {
+      const authorization = Buffer.from(config.mailjetApiKey + ':' + config.mailjetSecretKey).toString('base64');
+      const response = await fetch('https://api.mailjet.com/v3.1/send', {
+        method: 'POST',
+        headers: { Authorization: 'Basic ' + authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          Messages: [{
+            From: { Email: config.emailFrom, Name: 'VOXA' },
+            To: [{ Email: normalized }],
+            Subject: subject,
+            TextPart: text,
+          }],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error('Delivery failed');
+      const result = await response.json() as { Messages?: Array<{ Status: string }> };
+      if (result.Messages?.[0]?.Status !== 'success') throw new Error('Delivery failed');
+    } else if (config.brevoApiKey) {
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: { 'api-key': config.brevoApiKey, 'Content-Type': 'application/json' },

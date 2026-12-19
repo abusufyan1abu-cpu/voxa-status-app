@@ -22,16 +22,19 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   process.env.DATABASE_URL = `postgresql://postgres:postgres@${socket.getServerConn()}/postgres`;
   process.env.JWT_ACCESS_SECRET = randomUUID()+randomUUID();
   process.env.NODE_ENV='test';
-  process.env.BREVO_API_KEY='integration-test-only';
+  process.env.MAILJET_API_KEY='test-key';
+  process.env.MAILJET_SECRET_KEY='test-secret';
   process.env.EMAIL_FROM='sender@example.test';
   const sent = new Map<string,string>();
   const realFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url:string, options:RequestInit) => {
     if (url.startsWith('http://127.0.0.1:')) return realFetch(url,options);
-    assert.equal(url, 'https://api.brevo.com/v3/smtp/email');
-    const mail=JSON.parse(String(options.body));
-    sent.set(mail.to[0].email, mail.textContent.match(/\d{6}/)[0]);
-    return Promise.resolve(new Response('{}',{status:201}));
+    assert.equal(url, 'https://api.mailjet.com/v3.1/send');
+    assert.equal(new Headers(options.headers).get('Authorization'), 'Basic ' + Buffer.from('test-key:test-secret').toString('base64'));
+    const [mail] = JSON.parse(String(options.body)).Messages;
+    assert.equal(mail.From.Email, process.env.EMAIL_FROM);
+    sent.set(mail.To[0].Email, mail.TextPart.match(/\d{6}/)[0]);
+    return Promise.resolve(Response.json({ Messages: [{ Status: 'success' }] }));
   });
   const {authRouter} = await import('../src/routes/authRoutes.js');
   const {settingsRouter} = await import('../src/routes/settingsRoutes.js');

@@ -44,6 +44,8 @@ export const config = {
     webhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN || '',
   },
   brevoApiKey: process.env.BREVO_API_KEY || '',
+  mailjetApiKey: process.env.MAILJET_API_KEY || '',
+  mailjetSecretKey: process.env.MAILJET_SECRET_KEY || '',
   emailFrom: process.env.EMAIL_FROM || process.env.SMTP_FROM || '',
   smtp: {
     host: process.env.SMTP_HOST || '',
@@ -72,5 +74,8 @@ export function isSmtpConfigured(): boolean {
 }
 
 export function isEmailConfigured(): boolean {
+  if (config.mailjetApiKey || config.mailjetSecretKey) {
+    return Boolean(config.mailjetApiKey && config.mailjetSecretKey && config.emailFrom);
+  }
   return config.brevoApiKey ? Boolean(config.emailFrom) : isSmtpConfigured();
 }
