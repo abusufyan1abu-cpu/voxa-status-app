@@ -2,10 +2,10 @@ import React from 'react';
 import type { ComponentProps } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { AppState } from 'react-native';
+import { AppState, Pressable } from 'react-native';
 import { socketService } from '@/services/socketClient';
 import { useNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
-import { Megaphone, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
+import { ChevronLeft, Megaphone, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { SplashScreen } from '@/screens/SplashScreen';
@@ -42,14 +42,30 @@ type RootRoutes = {
 const Stack = createNativeStackNavigator<RootRoutes>();
 const Tab = createBottomTabNavigator();
 
+function BackButton({ onPress, color }: { onPress: () => void; color: string }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onPress}
+      hitSlop={10} style={{ minWidth: 44, minHeight: 44, justifyContent: 'center' }}>
+      <ChevronLeft size={26} color={color} />
+    </Pressable>
+  );
+}
+
 function MainTabs() {
   const { theme } = useAppTheme();
 
   return (
     <Tab.Navigator
       initialRouteName="Chats"
-      screenOptions={{
-        headerShown: false,
+      backBehavior="history"
+      screenOptions={({ navigation, route }) => ({
+        headerShown: route.name !== 'Chats',
+        headerStyle: { backgroundColor: theme.colors.surface },
+        headerTintColor: theme.colors.textPrimary,
+        headerLeft: () => <BackButton color={theme.colors.textPrimary} onPress={() => {
+          if (navigation.canGoBack()) navigation.goBack();
+          else navigation.navigate('Chats');
+        }} />,
         tabBarStyle: {
           backgroundColor: theme.colors.surface,
           borderTopColor: theme.colors.border,
@@ -59,7 +75,7 @@ function MainTabs() {
         },
         tabBarActiveTintColor: theme.colors.emerald,
         tabBarInactiveTintColor: theme.colors.textMuted,
-      }}
+      })}
     >
       <Tab.Screen
         name="Chats"
@@ -143,10 +159,14 @@ export const RootNavigator: React.FC = () => {
   return (
     <NavigationContainer ref={navigation}>
       <Stack.Navigator
-        screenOptions={{
+        screenOptions={({ navigation }) => ({
           headerStyle: { backgroundColor: theme.colors.surface },
           headerTintColor: theme.colors.textPrimary,
-        }}
+          headerBackVisible: false,
+          headerLeft: () => navigation.canGoBack()
+            ? <BackButton color={theme.colors.textPrimary} onPress={() => navigation.goBack()} />
+            : null,
+        })}
       >
         {!isAuthenticated ? (
           <Stack.Screen
@@ -171,7 +191,7 @@ export const RootNavigator: React.FC = () => {
             >
               {props => <BroadcastDetailScreen {...props} />}
             </Stack.Screen>
-            <Stack.Screen name="CallScreen" options={{ headerShown: false }}>
+            <Stack.Screen name="CallScreen" options={{ title: 'Call' }}>
               {props => <CallScreen {...props} />}
             </Stack.Screen>
             <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Contacts' }} />

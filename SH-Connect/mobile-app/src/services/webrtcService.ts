@@ -96,11 +96,11 @@ class WebRtcCallService {
     if (!this.peerConnection) return;
     const offer = await this.peerConnection.createOffer({});
     await this.peerConnection.setLocalDescription(offer);
-    socketService.emitCallSignal({
+    await socketService.sendCallOffer({
       type: 'offer',
       callId,
       targetUserId: peerUserId,
-      sdp: offer,
+      sdp: { type: offer.type, sdp: offer.sdp },
     });
   }
 
@@ -117,7 +117,7 @@ class WebRtcCallService {
       type: 'answer',
       callId,
       targetUserId: peerUserId,
-      sdp: answer,
+      sdp: { type: answer.type, sdp: answer.sdp },
     });
   }
 

@@ -26,6 +26,27 @@ class SocketService {
   private socket: Socket | null = null;
   private listeners: SocketListeners = {};
   private pendingIce: Record<string, unknown>[] = [];
+  private connectionSubscribers = new Set<(connected: boolean) => void>();
+  private messageSubscribers = new Set<(message: ChatMessage) => void>();
+  private outboxInFlight = new Set<string>();
+  private flushing = false;
+  private retryTimer?: ReturnType<typeof setInterval>;
+
+  subscribeToConnection(listener: (connected: boolean) => void): () => void {
+    this.connectionSubscribers.add(listener);
+    listener(Boolean(this.socket?.connected));
+    return () => { this.connectionSubscribers.delete(listener); };
+  }
+
+  subscribeToMessages(listener: (message: ChatMessage) => void): () => void {
+    this.messageSubscribers.add(listener);
+    return () => { this.messageSubscribers.delete(listener); };
+  }
+
+  private reportConnection(connected: boolean): void {
+    this.listeners.onConnectionChange?.(connected);
+    this.connectionSubscribers.forEach(listener => listener(connected));
+  }
 
   takeCallCandidates(callId: string, peerId: string) {
     return this.pendingIce.splice(0).filter(s => s.callId === callId && s.fromUserId === peerId);
@@ -47,7 +68,7 @@ class SocketService {
     }
 
     this.socket = io(envConfig.websocketUrl, {
-      transports: ['websocket'],
+      transports: ['polling', 'websocket'],
       auth: { token, deviceId },
       reconnection: true,
       reconnectionAttempts: Infinity,
@@ -55,22 +76,26 @@ class SocketService {
     });
 
     this.socket.on('connect', async () => {
-      this.listeners.onConnectionChange?.(true);
-      await this.flushPendingOutbox();
+      this.reportConnection(true);
+      clearInterval(this.retryTimer);
+      this.retryTimer = setInterval(() => void this.flushPendingOutbox().catch(() => {}), 10000);
+      await this.flushPendingOutbox().catch(() => {});
     });
 
     this.socket.on('disconnect', () => {
-      this.listeners.onConnectionChange?.(false);
+      clearInterval(this.retryTimer);
+      this.reportConnection(false);
     });
+    this.socket.on('connect_error', () => this.reportConnection(false));
 
     this.socket.on(
       'message:new',
       async (
         rawMsg: ChatMessage & { ciphertextEnvelope?: EncryptedMessageEnvelope | null }
       ) => {
-        const decryptedMsg = await this.decryptIncomingMessage(rawMsg);
-        await localDb.saveMessage(decryptedMsg);
+        const decryptedMsg = await this.cacheIncomingMessage({ ...rawMsg, status: 'delivered' });
         this.listeners.onMessage?.(decryptedMsg);
+        this.messageSubscribers.forEach(listener => listener(decryptedMsg));
         this.socket?.emit('message:delivered', {
           messageId: decryptedMsg.id,
           conversationId: decryptedMsg.conversationId,
@@ -149,6 +174,21 @@ class SocketService {
     }
   }
 
+  private incomingWork: Promise<unknown> = Promise.resolve();
+
+  cacheIncomingMessage(message: ChatMessage): Promise<ChatMessage> {
+    const work = this.incomingWork.then(async () => {
+      const [cached] = await localDb.getMessages(message.conversationId, message.clientTempId);
+      if (cached?.ciphertextEnvelope && !cached.body.startsWith('[Unable to decrypt') &&
+          !cached.body.startsWith('[Encrypted message')) return cached;
+      const decoded = await this.decryptIncomingMessage({ ...message, body: message.body ?? '', status: message.status ?? 'delivered' });
+      await localDb.saveMessage(decoded);
+      return decoded;
+    });
+    this.incomingWork = work.catch(() => {});
+    return work;
+  }
+
   async sendEncryptedDirectMessage(
     peerUserId: string,
     message: ChatMessage
@@ -192,36 +232,20 @@ class SocketService {
     await localDb.saveMessage(localRecord);
     await localDb.enqueueOutbox(localRecord);
 
-    if (this.socket?.connected) {
-      await this.dispatchEnvelopeOverSocket(localRecord);
-    }
-
     return localRecord;
   }
 
   async sendMessage(message: ChatMessage, peerUserId?: string | null): Promise<void> {
-    if (peerUserId && envConfig.isConfigured) {
-      try {
-        await this.sendEncryptedDirectMessage(peerUserId, message);
-        return;
-      } catch {
-        // Offline queue: keep pending in SQLite outbox until peer bundle & socket are reachable
-      }
-    }
-
     await localDb.saveMessage(message);
-    await localDb.enqueueOutbox(message);
-
-    if (!this.socket?.connected || !message.ciphertextEnvelope) {
-      return;
-    }
-    await this.dispatchEnvelopeOverSocket(message);
+    await localDb.enqueueOutbox({ ...message, peerUserId });
+    await this.flushPendingOutbox();
   }
 
   private async dispatchEnvelopeOverSocket(message: ChatMessage): Promise<void> {
-    if (!this.socket?.connected || !message.ciphertextEnvelope) return;
+    if (!this.socket?.connected || !message.ciphertextEnvelope || this.outboxInFlight.has(message.clientTempId)) return;
+    this.outboxInFlight.add(message.clientTempId);
 
-    this.socket.emit(
+    this.socket.timeout(15000).emit(
       'message:send',
       {
         clientTempId: message.clientTempId,
@@ -231,33 +255,56 @@ class SocketService {
         replyToMessageId: message.replyToMessageId ?? null,
         expiresAt: message.expiresAt ?? null,
       },
-      async (ack: { ok: boolean; serverId?: string; status?: ChatMessage['status'] }) => {
-        if (ack?.ok) {
-          await localDb.removeFromOutbox(message.clientTempId);
+      async (error: Error | null, ack: { ok: boolean; serverId?: string; status?: ChatMessage['status'] }) => {
+        try {
+          if (error || !ack?.ok) return;
           await localDb.saveMessage({
             ...message,
             id: ack.serverId || message.id,
             status: ack.status || 'sent',
           });
+          await localDb.removeFromOutbox(message.clientTempId);
           this.listeners.onDeliveryUpdate?.({
             messageId: ack.serverId || message.id,
             clientTempId: message.clientTempId,
             status: ack.status || 'sent',
           });
+        } catch {
+          // The server deduplicates retries by the original client message ID.
+        } finally {
+          this.outboxInFlight.delete(message.clientTempId);
         }
       }
     );
   }
 
   async flushPendingOutbox(): Promise<void> {
-    if (!this.socket?.connected) {
-      return;
-    }
-    const pending = await localDb.getOutbox();
-    for (const item of pending) {
-      if (item.ciphertextEnvelope) {
-        await this.dispatchEnvelopeOverSocket(item);
+    if (!this.socket?.connected || this.flushing) return;
+    this.flushing = true;
+    try {
+      const pending = await localDb.getOutbox();
+      const conversations = await localDb.getConversations();
+      for (const item of pending) {
+        if (!this.socket?.connected) break;
+        if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) {
+          await localDb.removeFromOutbox(item.clientTempId);
+          continue;
+        }
+        if (item.ciphertextEnvelope) {
+          await this.dispatchEnvelopeOverSocket(item);
+          continue;
+        }
+        const peerId = item.peerUserId ?? conversations.find(c => c.id === item.conversationId)?.peerUserId;
+        if (!peerId) continue;
+        try {
+          const encrypted = await this.sendEncryptedDirectMessage(peerId, item);
+          await this.dispatchEnvelopeOverSocket(encrypted);
+        } catch {
+          // Wait for the peer to publish its device keys before retrying.
+        }
       }
+    } finally {
+      this.flushing = false;
     }
   }
 
@@ -273,7 +320,16 @@ class SocketService {
     this.socket?.emit('call:signal', payload);
   }
 
+  async sendCallOffer(payload: Record<string, unknown>): Promise<void> {
+    if (!this.socket?.connected) throw new Error('VOXA is reconnecting. Try calling again in a moment.');
+    const reply: { ok?: boolean; error?: string } = await this.socket.timeout(12000)
+      .emitWithAck('call:signal', payload)
+      .catch(() => { throw new Error('The call request timed out. Please try again.'); });
+    if (!reply?.ok) throw new Error(reply?.error ?? 'The call request was not accepted.');
+  }
+
   disconnect(): void {
+    clearInterval(this.retryTimer);
     this.pendingIce = [];
     this.socket?.disconnect();
     this.socket = null;

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import {
   FlatList,
   StyleSheet,
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
+  const focused = useIsFocused();
   const { theme } = useAppTheme();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -32,23 +34,25 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
     try {
       const remote = await apiRequest<{ conversations: Conversation[] }>('/api/v1/conversations');
       await localDb.upsertConversations(remote.conversations);
-      setConversations(remote.conversations.filter((c) => c.type === 'direct'));
+      const updated = await localDb.getConversations();
+      setConversations(updated.filter((c) => c.type === 'direct'));
     } catch {
       // Offline mode continues using SQLite cache
     }
   };
 
   useEffect(() => {
-    loadConversations();
-    socketService.setListeners({
-      onMessage: () => {
-        loadConversations();
-      },
-      onConnectionChange: (connected) => {
-        setIsOnline(connected);
-      },
-    });
-  }, []);
+    if (focused) void loadConversations();
+  }, [focused]);
+
+  useEffect(() => socketService.subscribeToConnection((connected) => {
+    setIsOnline(connected);
+    if (connected) void loadConversations();
+  }), []);
+
+  useEffect(() => {
+    if (focused) return socketService.subscribeToMessages(() => { void loadConversations(); });
+  }, [focused]);
 
   const filtered = conversations
     .filter((c) => c.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))

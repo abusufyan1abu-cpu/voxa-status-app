@@ -109,6 +109,7 @@ export const localDb = {
             title = excluded.title,
             subtitle = excluded.subtitle,
             avatar_url = excluded.avatar_url,
+            peer_user_id = COALESCE(excluded.peer_user_id, local_conversations.peer_user_id),
             last_message_preview = excluded.last_message_preview,
             last_message_at = excluded.last_message_at,
             unread_count = excluded.unread_count,
@@ -129,7 +130,7 @@ export const localDb = {
             c.groupId ?? null,
             c.lastMessagePreview ?? null,
             c.lastMessageAt ?? null,
-            c.unreadCount,
+            c.unreadCount ?? 0,
             c.isPinned ? 1 : 0,
             c.isArchived ? 1 : 0,
             c.isMuted ? 1 : 0,
@@ -208,7 +209,7 @@ export const localDb = {
     );
   },
 
-  async getMessages(conversationId: string): Promise<ChatMessage[]> {
+  async getMessages(conversationId: string, clientTempId?: string): Promise<ChatMessage[]> {
     const db = await getDb();
     const nowIso = new Date().toISOString();
     await db.runAsync(
@@ -216,8 +217,9 @@ export const localDb = {
       [nowIso]
     );
     const rows = await db.getAllAsync<Record<string, unknown>>(
-      `SELECT * FROM local_messages WHERE conversation_id = ? ORDER BY created_at ASC`,
-      [conversationId]
+      `SELECT * FROM local_messages WHERE conversation_id = ?
+         AND (? IS NULL OR client_temp_id = ?) ORDER BY created_at ASC`,
+      [conversationId, clientTempId ?? null, clientTempId ?? null]
     );
     return rows.map((r) => ({
       id: String(r.id),
@@ -287,21 +289,22 @@ export const localDb = {
     );
   },
 
-  async enqueueOutbox(msg: ChatMessage): Promise<void> {
+  async enqueueOutbox(msg: ChatMessage & { peerUserId?: string | null }): Promise<void> {
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR IGNORE INTO pending_outbox (client_temp_id, conversation_id, payload_json, created_at)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO pending_outbox (client_temp_id, conversation_id, payload_json, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(client_temp_id) DO UPDATE SET payload_json = excluded.payload_json`,
       [msg.clientTempId, msg.conversationId, JSON.stringify(msg), msg.createdAt]
     );
   },
 
-  async getOutbox(): Promise<ChatMessage[]> {
+  async getOutbox(): Promise<Array<ChatMessage & { peerUserId?: string | null }>> {
     const db = await getDb();
     const rows = await db.getAllAsync<{ payload_json: string }>(
       `SELECT payload_json FROM pending_outbox ORDER BY created_at ASC`
     );
-    return rows.map((r) => JSON.parse(r.payload_json) as ChatMessage);
+    return rows.map((r) => JSON.parse(r.payload_json) as ChatMessage & { peerUserId?: string | null });
   },
 
   async removeFromOutbox(clientTempId: string): Promise<void> {

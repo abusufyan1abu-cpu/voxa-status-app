@@ -83,9 +83,15 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
         `/api/v1/conversations/${conversation.id}/messages`
       );
       for (const m of remote.messages) {
-        await localDb.saveMessage(m);
+        await socketService.cacheIncomingMessage(m);
       }
-      setMessages(remote.messages);
+      const updated = await localDb.getMessages(conversation.id);
+      setMessages(current => {
+        const byId = new Map(current.filter(m => !m.expiresAt || Date.parse(m.expiresAt) > Date.now())
+          .map(m => [m.clientTempId, m]));
+        for (const m of updated) byId.set(m.clientTempId, m);
+        return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      });
     } catch {
       // Offline mode continues using SQLite
     }

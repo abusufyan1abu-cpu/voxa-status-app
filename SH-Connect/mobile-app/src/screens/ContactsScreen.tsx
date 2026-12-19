@@ -15,6 +15,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { syncDeviceContacts } from '@/services/contactsService';
 import { apiRequest } from '@/services/apiClient';
+import { localDb } from '@/storage/sqlite';
 import { Conversation, SyncedContact } from '@/types/models';
 
 interface Props {
@@ -53,6 +54,7 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
         method: 'POST',
         body: JSON.stringify({ peerUserId: contact.registeredUserId }),
       });
+      await localDb.upsertConversations([res.conversation]);
       navigation.navigate('PersonalChat', { conversation: res.conversation });
     } catch (err) {
       Alert.alert('Start Chat', (err as Error).message);

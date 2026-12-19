@@ -33,10 +33,10 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     const userId = socket.data.userId as string;
     socket.join(`user:${userId}`);
 
-    await pool.query(
+    void pool.query(
       `UPDATE user_profiles SET online_status = 'online', updated_at = NOW() WHERE user_id = $1`,
       [userId]
-    );
+    ).catch(() => { console.warn('VOXA could not update online presence'); });
 
     socket.on(
       'message:send',
@@ -224,8 +224,15 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       );
     });
 
-    socket.on('call:signal', async (signal: { targetUserId?: string } & Record<string, unknown>) => {
-      if (!signal.targetUserId) return;
+    socket.on('call:signal', async (
+      signal: { targetUserId?: string } & Record<string, unknown>,
+      ack?: (result: { ok: boolean; error?: string }) => void
+    ) => {
+      if (!signal?.targetUserId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(signal.targetUserId)) {
+        ack?.({ ok: false, error: 'Invalid contact.' });
+        return;
+      }
+      try {
       // Enforce blocked user and contact-only call privacy on signaling
       const blocked = await pool.query(
         `SELECT 1 FROM blocked_users
@@ -233,7 +240,10 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
             OR (blocker_user_id = $2 AND blocked_user_id = $1)`,
         [userId, signal.targetUserId]
       );
-      if (blocked.rows[0]) return;
+      if (blocked.rows[0]) {
+        ack?.({ ok: false, error: 'Call unavailable for this contact.' });
+        return;
+      }
 
       const priv = await pool.query<{ calls_contacts_only: boolean }>(
         `SELECT calls_contacts_only FROM user_privacy_settings WHERE user_id = $1`,
@@ -244,20 +254,33 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
           `SELECT 1 FROM user_contacts WHERE owner_user_id = $1 AND contact_user_id = $2`,
           [signal.targetUserId, userId]
         );
-        if (!contact.rows[0]) return;
+        if (!contact.rows[0]) {
+          ack?.({ ok: false, error: 'This person only accepts calls from their saved contacts.' });
+          return;
+        }
       }
 
-      io.to(`user:${signal.targetUserId}`).emit('call:signal', {
+      const room = `user:${signal.targetUserId}`;
+      if (signal.type === 'offer' && !(await io.in(room).fetchSockets()).length) {
+        ack?.({ ok: false, error: 'The other person needs to open VOXA to receive this call.' });
+        return;
+      }
+      io.to(room).emit('call:signal', {
         ...signal,
         fromUserId: userId,
       });
+      ack?.({ ok: true });
+      } catch {
+        ack?.({ ok: false, error: 'The call server is temporarily unavailable.' });
+      }
     });
 
-    socket.on('disconnect', async () => {
-      await pool.query(
+    socket.on('disconnect', () => {
+      if (io.sockets.adapter.rooms.get(`user:${userId}`)?.size) return;
+      void pool.query(
         `UPDATE user_profiles SET online_status = 'offline', last_seen_at = NOW() WHERE user_id = $1`,
         [userId]
-      );
+      ).catch(() => { console.warn('VOXA could not update offline presence'); });
     });
   });
 

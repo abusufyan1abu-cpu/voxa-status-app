@@ -128,8 +128,8 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
           setCallState('connected');
         }, ice.iceTransportPolicy);
         if (direction === 'outgoing') {
-          setCallState('ringing');
           await webrtcCallService.createOffer(callId, peerUserId);
+          if (!finished.current) setCallState('ringing');
         } else if (route.params.offer) {
           await webrtcCallService.handleOffer(callId, peerUserId, route.params.offer as never);
           ready = true;

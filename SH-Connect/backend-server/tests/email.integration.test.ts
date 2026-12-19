@@ -49,6 +49,7 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const {sha256} = await import('../src/middleware/auth.js');
   const {pool} = await import('../src/db/pool.js');
   const {applySchema} = await import('../src/db/applySchema.js');
+  const {createSocketServer} = await import('../src/socket/socketServer.js');
   await applySchema(pool, schemaFile);
   await applySchema(pool, schemaFile);
   assert.equal((await pool.query('SELECT 1 FROM email_verifications WHERE verification_session_id = $1', [preservedSession])).rowCount, 1);
@@ -57,8 +58,9 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   app.use('/auth',authRouter);
   app.use(settingsRouter,statusRouter,messagingRouter);
   const server = app.listen(0,'127.0.0.1');
+  const io = createSocketServer(server);
   await once(server,'listening');
-  t.after(async () => {server.close(); await pool.end(); await socket.stop(); await pg.close();});
+  t.after(async () => {await io.close(); await pool.end(); await socket.stop(); await pg.close();});
   const base = 'http://127.0.0.1:'+(server.address() as AddressInfo).port;
   async function call(path:string, value?:unknown, token?:string, expected=200, method='POST') {
     const headers = new Headers({'Content-Type':'application/json'});
@@ -112,7 +114,59 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   assert.equal((await contacts())[0].registeredUserId,b.user.id);
   const open=await call('/conversations/direct',{peerUserId:b.user.id},a.accessToken);
   assert.equal(open.conversation.peerUserId,b.user.id);
-  assert.equal((await call('/conversations',undefined,b.accessToken)).conversations[0].peerUserId,a.user.id);
+  const receiverList = (await call('/conversations',undefined,b.accessToken)).conversations;
+  assert.equal(receiverList[0].peerUserId,a.user.id);
+  assert.equal(receiverList[0].unreadCount,0);
+
+  async function connectTestDevice(token: string) {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/socket.io/?EIO=4&transport=websocket');
+    const packets: string[] = [];
+    ws.addEventListener('message', ({data}) => {
+      const packet = String(data);
+      if (packet.startsWith('0{')) ws.send('40' + JSON.stringify({token}));
+      else if (packet === '2') ws.send('3');
+      else packets.push(packet);
+    });
+    async function receive(prefix: string) {
+      const expires = Date.now() + 5000;
+      while (Date.now() < expires) {
+        const index = packets.findIndex(p => p.startsWith(prefix));
+        if (index >= 0) return JSON.parse(packets.splice(index, 1)[0].slice(prefix.length));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.fail('Timed out waiting for packet type ' + prefix);
+    }
+    await receive('40');
+    return {ws, receive};
+  }
+  const sender = await connectTestDevice(a.accessToken);
+  const receiver = await connectTestDevice(b.accessToken);
+  try {
+    // Use an opaque fixture to test transport, persistence and delivery. Encryption is performed on the phones.
+    const envelope = {ciphertextB64:'dGVzdA=='};
+    const message = {clientTempId:randomUUID(),conversationId:open.conversation.id,type:'text',ciphertextEnvelope:envelope};
+    sender.ws.send('421' + JSON.stringify(['message:send', message]));
+    const [ack] = await sender.receive('431');
+    assert.equal(ack.ok, true);
+    const [event, delivered] = await receiver.receive('42');
+    assert.equal(event, 'message:new');
+    assert.equal(delivered.id, ack.serverId);
+    assert.deepEqual(delivered.ciphertextEnvelope, envelope);
+    const history = await call('/conversations/' + open.conversation.id + '/messages',undefined,b.accessToken);
+    assert.equal(history.messages[0].id, delivered.id);
+    const offer = {type:'offer',targetUserId:b.user.id,callId:randomUUID(),sdp:{type:'offer',sdp:'test-sdp'}};
+    sender.ws.send('422' + JSON.stringify(['call:signal',offer]));
+    assert.equal((await sender.receive('432'))[0].ok,true);
+    const [callEvent, receivedOffer] = await receiver.receive('42');
+    assert.equal(callEvent,'call:signal');
+    assert.equal(receivedOffer.fromUserId,a.user.id);
+    assert.equal(receivedOffer.callId,offer.callId);
+    sender.ws.send('423' + JSON.stringify(['call:signal',{...offer,targetUserId:c.user.id}]));
+    assert.equal((await sender.receive('433'))[0].ok,false);
+  } finally {
+    sender.ws.close();
+    receiver.ws.close();
+  }
   const ids=[b.user.id];
   await call('/status/audience',{scope:'only_with',ids},a.accessToken,200,'PUT');
   await call('/status',{mediaType:'text',textContent:'Test',expectedAudience:JSON.stringify(['only_with',ids])},a.accessToken,201);

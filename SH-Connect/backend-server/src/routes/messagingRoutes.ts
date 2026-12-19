@@ -354,7 +354,7 @@ messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, 
 
 messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => {
   const rows = await pool.query(
-    `SELECT c.id, c.type, peer.id AS "peerUserId",
+    `SELECT c.id, c.type, peer.id AS "peerUserId", 0 AS "unreadCount",
             COALESCE(g.name, p.full_name, 'Conversation') AS title,
             c.group_id AS "groupId",
             c.disappearing_ttl_seconds AS "disappearingTtlSeconds",
@@ -391,7 +391,7 @@ messagingRouter.get('/conversations/:id/messages', async (req: AuthenticatedRequ
   const rows = await pool.query(
     `SELECT m.id, m.client_temp_id AS "clientTempId", m.conversation_id AS "conversationId",
             m.sender_id AS "senderId", p.full_name AS "senderName",
-            m.message_type AS type, m.ciphertext_envelope AS "ciphertextEnvelope",
+            m.message_type AS type, '' AS body, 'sent' AS status, m.ciphertext_envelope AS "ciphertextEnvelope",
             m.is_view_once AS "isViewOnce", m.view_once_opened_at AS "viewOnceOpenedAt",
             m.reply_to_message_id AS "replyToMessageId", m.expires_at AS "expiresAt",
             m.is_edited AS "isEdited", m.deleted_for_everyone AS "deletedForEveryone",
@@ -1029,8 +1029,8 @@ messagingRouter.get('/calls/ice-credentials', async (req: AuthenticatedRequest, 
   const protectIp = Boolean(priv.rows[0]?.calls_protect_ip);
 
   const iceServers: Array<Record<string, unknown>> = [];
-  if (!protectIp && config.stunServerUrl) {
-    iceServers.push({ urls: config.stunServerUrl });
+  if (!protectIp) {
+    iceServers.push({ urls: config.stunServerUrl || 'stun:stun.cloudflare.com:3478' });
   }
   if (config.turnServerUrl && config.turnSharedSecret) {
     const expiry = Math.floor(Date.now() / 1000) + 3600;
