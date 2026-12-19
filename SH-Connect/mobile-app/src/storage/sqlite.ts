@@ -147,11 +147,30 @@ export const localDb = {
   async getConversations(): Promise<Conversation[]> {
     const db = await getDb();
     const rows = await db.getAllAsync<Record<string, unknown>>(
-      `SELECT * FROM local_conversations
-       WHERE is_archived = 0
-       ORDER BY is_pinned DESC, COALESCE(last_message_at, '') DESC`
+      `SELECT c.*, m.body AS local_preview_body, m.type AS local_preview_type,
+              m.created_at AS local_preview_at
+       FROM local_conversations c
+       LEFT JOIN local_messages m ON m.id = (
+         SELECT latest.id FROM local_messages latest
+         WHERE latest.conversation_id = c.id AND latest.deleted_for_everyone = 0
+           AND (latest.expires_at IS NULL OR latest.expires_at > ?)
+         ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1
+       )
+       WHERE c.is_archived = 0
+       ORDER BY c.is_pinned DESC, MAX(COALESCE(m.created_at, ''), COALESCE(c.last_message_at, '')) DESC`,
+      [new Date().toISOString()]
     );
-    return rows.map((r) => ({
+    return rows.map((r) => {
+      const useLocalPreview = Boolean(r.local_preview_at &&
+        (!r.last_message_at || Date.parse(String(r.local_preview_at)) >= Date.parse(String(r.last_message_at))));
+      const mediaPreview: Record<string, string> = {
+        image: 'Photo', video: 'Video', voice: 'Voice message', document: 'Document',
+        file: 'File', location: 'Location', sticker: 'Sticker', contact: 'Contact',
+      };
+      const localPreview = r.local_preview_type === 'text'
+        ? String(r.local_preview_body ?? '').replace(/\s+/g, ' ').trim()
+        : mediaPreview[String(r.local_preview_type)];
+      return ({
       id: String(r.id),
       type: (r.type as 'direct' | 'group') || 'direct',
       title: String(r.title),
@@ -159,8 +178,8 @@ export const localDb = {
       avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
       peerUserId: r.peer_user_id ? String(r.peer_user_id) : null,
       groupId: r.group_id ? String(r.group_id) : null,
-      lastMessagePreview: r.last_message_preview ? String(r.last_message_preview) : null,
-      lastMessageAt: r.last_message_at ? String(r.last_message_at) : null,
+      lastMessagePreview: (useLocalPreview && localPreview) || (r.last_message_preview ? String(r.last_message_preview) : null),
+      lastMessageAt: useLocalPreview ? String(r.local_preview_at) : (r.last_message_at ? String(r.last_message_at) : null),
       unreadCount: Number(r.unread_count || 0),
       isPinned: Boolean(r.is_pinned),
       isArchived: Boolean(r.is_archived),
@@ -169,7 +188,8 @@ export const localDb = {
       memberCount: Number(r.member_count || 0),
       disappearingTtlSeconds: r.disappearing_ttl_seconds ? Number(r.disappearing_ttl_seconds) : null,
       e2eeVerified: Boolean(r.e2ee_verified),
-    }));
+      });
+    });
   },
 
   async saveMessage(msg: ChatMessage): Promise<void> {

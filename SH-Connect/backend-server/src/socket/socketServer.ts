@@ -33,10 +33,26 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     const userId = socket.data.userId as string;
     socket.join(`user:${userId}`);
 
-    void pool.query(
-      `UPDATE user_profiles SET online_status = 'online', updated_at = NOW() WHERE user_id = $1`,
-      [userId]
-    ).catch(() => { console.warn('VOXA could not update online presence'); });
+    const updatePresence = () => {
+      const room = io.sockets.adapter.rooms.get(`user:${userId}`);
+      const online = Boolean(room && [...room].some(id => io.sockets.sockets.get(id)?.data.callsAvailable !== false));
+      void pool.query(
+        `UPDATE user_profiles SET online_status = $2::varchar, updated_at = NOW(),
+           last_seen_at = CASE WHEN $2::varchar = 'offline' THEN NOW() ELSE last_seen_at END
+         WHERE user_id = $1`,
+        [userId, online ? 'online' : 'offline']
+      ).catch((error: { code?: string }) => {
+        if (error.code !== '57P01') {
+          console.warn('VOXA could not update presence', { code: /^[A-Z0-9_]{3,24}$/.test(error.code ?? '') ? error.code : 'UNKNOWN' });
+        }
+      });
+    };
+    updatePresence();
+    socket.on('presence:available', (available: unknown) => {
+      if (typeof available !== 'boolean' || socket.data.callsAvailable === available) return;
+      socket.data.callsAvailable = available;
+      updatePresence();
+    });
 
     socket.on(
       'message:send',
@@ -261,11 +277,17 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       }
 
       const room = `user:${signal.targetUserId}`;
-      if (signal.type === 'offer' && !(await io.in(room).fetchSockets()).length) {
-        ack?.({ ok: false, error: 'The other person needs to open VOXA to receive this call.' });
-        return;
+      let destination: string | string[] = room;
+      if (signal.type === 'offer') {
+        destination = (await io.in(room).fetchSockets())
+          .filter(device => device.data.callsAvailable !== false)
+          .map(device => device.id);
+        if (!destination.length) {
+          ack?.({ ok: false, error: 'The other phone is offline or VOXA is closed. Ask the person to open VOXA before calling.' });
+          return;
+        }
       }
-      io.to(room).emit('call:signal', {
+      io.to(destination).emit('call:signal', {
         ...signal,
         fromUserId: userId,
       });
@@ -275,13 +297,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       }
     });
 
-    socket.on('disconnect', () => {
-      if (io.sockets.adapter.rooms.get(`user:${userId}`)?.size) return;
-      void pool.query(
-        `UPDATE user_profiles SET online_status = 'offline', last_seen_at = NOW() WHERE user_id = $1`,
-        [userId]
-      ).catch(() => { console.warn('VOXA could not update offline presence'); });
-    });
+    socket.on('disconnect', updatePresence);
   });
 
   return io;

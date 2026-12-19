@@ -133,7 +133,12 @@ export const RootNavigator: React.FC = () => {
   const { isBootstrapping, isAuthenticated, isAppLocked } = useAuth();
   const navigation = useNavigationContainerRef<RootRoutes>();
   React.useEffect(() => {
-    if (!isAuthenticated || isAppLocked) return;
+    if (!isAuthenticated || isAppLocked) {
+      socketService.setCallsAvailable(false);
+      return;
+    }
+    socketService.setCallsAvailable(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
+    const subscription = AppState.addEventListener('change', state => socketService.setCallsAvailable(state === 'active'));
     socketService.setListeners({
       onIncomingCall: signal => {
         const { fromUserId, callId, sdp } = signal;
@@ -148,7 +153,11 @@ export const RootNavigator: React.FC = () => {
         });
       },
     });
-    return () => socketService.setListeners({onIncomingCall: undefined});
+    return () => {
+      subscription.remove();
+      socketService.setCallsAvailable(false);
+      socketService.setListeners({onIncomingCall: undefined});
+    };
   }, [isAuthenticated, isAppLocked, navigation]);
   const { theme } = useAppTheme();
 

@@ -359,13 +359,19 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
             c.group_id AS "groupId",
             c.disappearing_ttl_seconds AS "disappearingTtlSeconds",
             g.only_admins_can_send AS "onlyAdminsCanSend",
-            CASE WHEN EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id = c.id) THEN 'Encrypted message' ELSE NULL END AS "lastMessagePreview",
-            (SELECT m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS "lastMessageAt"
+            CASE WHEN latest.created_at IS NOT NULL THEN 'Encrypted message' END AS "lastMessagePreview",
+            latest.created_at AS "lastMessageAt"
      FROM conversations c
      LEFT JOIN groups g ON g.id = c.group_id
      LEFT JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = $1
      LEFT JOIN users peer ON c.type = 'direct' AND peer.id::text = ANY(string_to_array(c.direct_pair_key, ':')) AND peer.id <> $1
      LEFT JOIN user_profiles p ON p.user_id = peer.id
+     LEFT JOIN LATERAL (
+       SELECT m.created_at FROM messages m
+       WHERE m.conversation_id = c.id AND NOT m.deleted_for_everyone
+         AND (m.expires_at IS NULL OR m.expires_at > NOW())
+       ORDER BY m.created_at DESC LIMIT 1
+     ) latest ON TRUE
      WHERE (c.type = 'group' AND gm.user_id = $1)
         OR (c.type = 'direct' AND $1::text = ANY(string_to_array(c.direct_pair_key, ':')))
      ORDER BY "lastMessageAt" DESC NULLS LAST`,
@@ -375,6 +381,45 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
 });
 
 // IDOR-protected encrypted message history fetch
+messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequest, res) => {
+  const conversation = z.string().uuid().safeParse(req.params.id);
+  if (!conversation.success) {
+    res.status(400).json({ message: 'Invalid conversation ID.' });
+    return;
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT p.online_status, p.last_seen_at, privacy.online_scope,
+         CASE COALESCE(privacy.last_seen_scope, p.privacy_last_seen)
+           WHEN 'everyone' THEN TRUE
+           WHEN 'contacts' THEN known.contact_user_id IS NOT NULL
+           WHEN 'except' THEN known.contact_user_id IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM privacy_contact_exceptions exception
+             WHERE exception.user_id = u.id AND exception.target_user_id = $1
+               AND exception.rule_type = 'last_seen' AND exception.mode = 'exclude'
+           )
+           ELSE FALSE
+         END AS last_seen_allowed
+       FROM conversations c
+       JOIN users u ON u.id::text = ANY(string_to_array(c.direct_pair_key, ':'))
+       ${contactJoins}
+       WHERE c.id = $2 AND c.type = 'direct'
+         AND $1::uuid::text = ANY(string_to_array(c.direct_pair_key, ':'))
+         AND ${visibleContact}
+       LIMIT 1`,
+      [req.auth!.userId, conversation.data]
+    );
+    const peer = result.rows[0];
+    res.json({
+      online: peer?.online_status === 'online' && (peer.last_seen_allowed || peer.online_scope === 'everyone'),
+      lastSeenAt: peer?.last_seen_allowed ? peer.last_seen_at : null,
+    });
+  } catch {
+    res.status(503).json({ message: 'Presence unavailable.' });
+  }
+});
+
 messagingRouter.get('/conversations/:id/messages', async (req: AuthenticatedRequest, res) => {
   const convIdCheck = z.string().uuid().safeParse(req.params.id);
   if (!convIdCheck.success) {

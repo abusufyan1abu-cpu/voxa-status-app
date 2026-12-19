@@ -7,7 +7,7 @@ import {
   ratchetDecrypt,
   ratchetEncrypt,
 } from '@/crypto/voxaE2eeProtocol';
-import { voxaSecurityApi } from '@/services/apiClient';
+import { refreshAccessToken, voxaSecurityApi } from '@/services/apiClient';
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ChatMessage } from '@/types/models';
@@ -31,6 +31,13 @@ class SocketService {
   private outboxInFlight = new Set<string>();
   private flushing = false;
   private retryTimer?: ReturnType<typeof setInterval>;
+  private callsAvailable = false;
+
+  setCallsAvailable(available: boolean): void {
+    this.callsAvailable = available;
+    if (this.socket?.connected) this.socket.emit('presence:available', available);
+    else if (available) void this.connect().catch(() => {});
+  }
 
   subscribeToConnection(listener: (connected: boolean) => void): () => void {
     this.connectionSubscribers.add(listener);
@@ -57,13 +64,17 @@ class SocketService {
   }
 
   async connect(): Promise<void> {
-    if (!envConfig.isConfigured || this.socket?.connected) {
+    if (!envConfig.isConfigured || this.socket?.active) {
+      return;
+    }
+    if (this.socket) {
+      this.socket.connect();
       return;
     }
 
-    const token = await keystore.getAccessToken();
+    let token = await keystore.getAccessToken();
     const deviceId = await keystore.getDeviceId();
-    if (!token) {
+    if (!token || this.socket) {
       return;
     }
 
@@ -76,6 +87,7 @@ class SocketService {
     });
 
     this.socket.on('connect', async () => {
+      this.socket?.emit('presence:available', this.callsAvailable);
       this.reportConnection(true);
       clearInterval(this.retryTimer);
       this.retryTimer = setInterval(() => void this.flushPendingOutbox().catch(() => {}), 10000);
@@ -86,7 +98,21 @@ class SocketService {
       clearInterval(this.retryTimer);
       this.reportConnection(false);
     });
-    this.socket.on('connect_error', () => this.reportConnection(false));
+    const connectingSocket = this.socket;
+    connectingSocket.on('connect_error', async (error) => {
+      this.reportConnection(false);
+      if (error.message !== 'Invalid token' || !this.callsAvailable) return;
+      try {
+        const currentToken = await keystore.getAccessToken();
+        const accessToken = currentToken && currentToken !== token ? currentToken : await refreshAccessToken();
+        if (this.socket !== connectingSocket || !accessToken || accessToken === token) return;
+        token = accessToken;
+        connectingSocket.auth = { token, deviceId };
+        connectingSocket.connect();
+      } catch {
+        // A new foreground visit will retry after connectivity returns.
+      }
+    });
 
     this.socket.on(
       'message:new',

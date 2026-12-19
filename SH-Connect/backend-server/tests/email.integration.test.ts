@@ -48,6 +48,8 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const {statusRouter} = await import('../src/routes/statusRoutes.js');
   const {sha256} = await import('../src/middleware/auth.js');
   const {pool} = await import('../src/db/pool.js');
+  // The in-memory Postgres adapter accepts one connection by default.
+  pool.options.max = 1;
   const {applySchema} = await import('../src/db/applySchema.js');
   const {createSocketServer} = await import('../src/socket/socketServer.js');
   await applySchema(pool, schemaFile);
@@ -114,6 +116,18 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   assert.equal((await contacts())[0].registeredUserId,b.user.id);
   const open=await call('/conversations/direct',{peerUserId:b.user.id},a.accessToken);
   assert.equal(open.conversation.peerUserId,b.user.id);
+  const presencePath = '/conversations/' + open.conversation.id + '/presence';
+  const knownLastSeen = '2026-01-02T03:04:05.000Z';
+  await pool.query("UPDATE user_profiles SET online_status='offline', last_seen_at=$2 WHERE user_id=$1",
+    [a.user.id, knownLastSeen]);
+  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:knownLastSeen});
+  assert.deepEqual(await call(presencePath,undefined,c.accessToken), {online:false,lastSeenAt:null});
+  await pool.query("UPDATE user_privacy_settings SET last_seen_scope='nobody' WHERE user_id=$1", [a.user.id]);
+  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:null});
+  await pool.query("UPDATE user_privacy_settings SET last_seen_scope='except' WHERE user_id=$1", [a.user.id]);
+  await pool.query("INSERT INTO privacy_contact_exceptions(user_id, rule_type, target_user_id, mode) VALUES($1,'last_seen',$2,'exclude')",
+    [a.user.id,b.user.id]);
+  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:null});
   const receiverList = (await call('/conversations',undefined,b.accessToken)).conversations;
   assert.equal(receiverList[0].peerUserId,a.user.id);
   assert.equal(receiverList[0].unreadCount,0);
@@ -142,6 +156,19 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const sender = await connectTestDevice(a.accessToken);
   const receiver = await connectTestDevice(b.accessToken);
   try {
+    const readReceiverPresence = async () => (await pool.query(
+      'SELECT online_status, last_seen_at FROM user_profiles WHERE user_id = $1', [b.user.id]
+    )).rows[0];
+    const waitForPresence = async (status: 'online' | 'offline') => {
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        const presence = await readReceiverPresence();
+        if (presence.online_status === status) return presence;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.fail('Receiver did not update its presence to ' + status);
+    };
+    await waitForPresence('online');
     // Use an opaque fixture to test transport, persistence and delivery. Encryption is performed on the phones.
     const envelope = {ciphertextB64:'dGVzdA=='};
     const message = {clientTempId:randomUUID(),conversationId:open.conversation.id,type:'text',ciphertextEnvelope:envelope};
@@ -161,7 +188,15 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
     assert.equal(callEvent,'call:signal');
     assert.equal(receivedOffer.fromUserId,a.user.id);
     assert.equal(receivedOffer.callId,offer.callId);
-    sender.ws.send('423' + JSON.stringify(['call:signal',{...offer,targetUserId:c.user.id}]));
+    receiver.ws.send('42' + JSON.stringify(['presence:available',false]));
+    const liveReceiver = [...io.sockets.sockets.values()].find(device => device.data.userId === b.user.id);
+    const deadline = Date.now() + 2000;
+    while (liveReceiver?.data.callsAvailable !== false && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(liveReceiver?.data.callsAvailable,false);
+    assert.ok((await waitForPresence('offline')).last_seen_at);
+    sender.ws.send('423' + JSON.stringify(['call:signal',offer]));
     assert.equal((await sender.receive('433'))[0].ok,false);
   } finally {
     sender.ws.close();

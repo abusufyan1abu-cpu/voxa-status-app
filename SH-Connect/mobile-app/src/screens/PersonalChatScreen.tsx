@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import {
   Alert,
   FlatList,
@@ -55,6 +56,7 @@ interface Props {
 
 export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const { conversation } = route.params;
+  const focused = useIsFocused();
   const { theme } = useAppTheme();
   const { user } = useAuth();
 
@@ -63,6 +65,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [presence, setPresence] = useState<{ online: boolean; lastSeenAt: string | null } | null>(null);
   const [searchText, setSearchText] = useState('');
   const [disappearingTtl, setDisappearingTtl] = useState<number | null>(
     conversation.disappearingTtlSeconds ?? null
@@ -121,15 +124,56 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   };
 
+  useEffect(() => {
+    if (!focused) return;
+    let live = true;
+    setPresence(null);
+    const refreshPresence = async () => {
+      try {
+        const result = await apiRequest<{ online: boolean; lastSeenAt: string | null }>(
+          `/api/v1/conversations/${conversation.id}/presence`
+        );
+        if (live) setPresence(result);
+      } catch {
+        if (live) setPresence(null);
+      }
+    };
+    void refreshPresence();
+    const timer = setInterval(() => void refreshPresence(), 15000);
+    return () => { live = false; clearInterval(timer); };
+  }, [focused, conversation.id]);
+
+  const presenceText = presence?.online
+    ? 'Online'
+    : presence?.lastSeenAt
+      ? 'Last seen ' + new Date(presence.lastSeenAt).toLocaleString([], {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      })
+      : null;
+
   useLayoutEffect(() => {
     const peerUserId = conversation.peerUserId;
     navigation.setOptions({
       title: conversation.title,
+      headerTitle: () => (
+        <View style={styles.headerTitle}>
+          <Text numberOfLines={1} style={{color: theme.colors.textPrimary, fontSize: 17, fontWeight: '700'}}>
+            {conversation.title}
+          </Text>
+          {presenceText && (
+            <Text numberOfLines={1} style={{color: theme.colors.textSecondary, fontSize: 11}}>
+              {presenceText}
+            </Text>
+          )}
+        </View>
+      ),
       headerRight: () => (
         <View style={styles.headerActions}>
           <TouchableOpacity style={styles.headerAction} accessibilityRole="button"
             accessibilityLabel="Search chat" onPress={() => setSearchOpen((v) => !v)}>
-            <Search size={20} color={theme.colors.textPrimary} />
+            <View style={[styles.searchBadge, { backgroundColor: theme.colors.surfaceSecondary, borderColor: theme.colors.border }]}>
+              <Search size={19} color={theme.colors.textPrimary} />
+            </View>
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.headerAction}
@@ -179,7 +223,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       ),
     });
-  }, [navigation, conversation.title, conversation.peerUserId, theme.colors.textPrimary, theme.colors.emerald]);
+  }, [navigation, conversation.title, conversation.peerUserId, presenceText, theme]);
 
   useEffect(() => {
     loadMessages();
@@ -337,13 +381,13 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       {searchOpen && (
-        <View style={[styles.searchBar, { backgroundColor: theme.colors.surface }]}>
-          <Search size={16} color={theme.colors.textMuted} />
+        <View style={[styles.searchBar, { backgroundColor: theme.colors.surfaceSecondary, borderColor: theme.colors.border }]}>
+          <Search size={18} color={theme.colors.textPrimary} />
           <TextInput
             value={searchText}
             onChangeText={setSearchText}
             placeholder="Search messages in chat..."
-            placeholderTextColor={theme.colors.textMuted}
+            placeholderTextColor={theme.colors.textSecondary}
             style={{ flex: 1, color: theme.colors.textPrimary, fontSize: 14 }}
           />
         </View>
@@ -524,7 +568,9 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center' },
-  headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerAction: { minWidth: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flexShrink: 1, justifyContent: 'center' },
+  searchBadge: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 44 },
   list: { padding: 14, gap: 8 },
   e2eeNotice: {

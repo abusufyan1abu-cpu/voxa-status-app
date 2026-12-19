@@ -23,7 +23,14 @@ export function normalizePhoneE164(rawPhone: string, countryCode: CountryCode): 
   return parsed.number;
 }
 
-async function refreshAccessToken(): Promise<string | null> {
+let refreshInProgress: Promise<string | null> | null = null;
+
+export function refreshAccessToken(): Promise<string | null> {
+  if (!refreshInProgress) refreshInProgress = requestNewAccessToken().finally(() => { refreshInProgress = null; });
+  return refreshInProgress;
+}
+
+async function requestNewAccessToken(): Promise<string | null> {
   const refreshToken = await keystore.getRefreshToken();
   const deviceId = await keystore.getDeviceId();
   if (!refreshToken || !deviceId || !envConfig.isConfigured) {
@@ -37,7 +44,9 @@ async function refreshAccessToken(): Promise<string | null> {
   });
 
   if (!res.ok) {
-    await keystore.clearSession();
+    if (res.status === 401 && await keystore.getRefreshToken() === refreshToken) {
+      await keystore.clearSession();
+    }
     return null;
   }
 
@@ -47,6 +56,7 @@ async function refreshAccessToken(): Promise<string | null> {
     userId: string;
     deviceId: string;
   };
+  if (await keystore.getRefreshToken() !== refreshToken) return keystore.getAccessToken();
   await keystore.saveSession(data);
   return data.accessToken;
 }
