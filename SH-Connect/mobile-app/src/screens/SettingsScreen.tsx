@@ -1,7 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { ProfilePrivacyEditor } from '@/components/ProfilePrivacyEditor';
 import { StatusAudiencePicker } from '@/components/StatusAudiencePicker';
 import {
   Alert,
+  BackHandler,
+  Image,
   ScrollView,
   StyleSheet,
   Switch,
@@ -26,7 +30,7 @@ import {
 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
-import { checkBiometricCapability, promptBiometricUnlock } from '@/services/biometricLock';
+import { authenticateWithBiometrics, checkBiometricCapability, promptBiometricUnlock } from '@/services/biometricLock';
 import { voxaSecurityApi } from '@/services/apiClient';
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
@@ -35,6 +39,7 @@ import { ConnectedDeviceSession } from '@/types/models';
 interface Props {
   navigation: {
     navigate: (screen: string, params?: Record<string, unknown>) => void;
+    setOptions: (options: {headerShown: boolean}) => void;
   };
 }
 
@@ -64,9 +69,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const [twoStepPin, setTwoStepPin] = useState('');
 
   // Server-backed Privacy State
-  const [lastSeenScope, setLastSeenScope] = useState<'everyone' | 'contacts' | 'except' | 'nobody'>('contacts');
-  const [onlineScope, setOnlineScope] = useState<'everyone' | 'same_as_last_seen'>('same_as_last_seen');
-  const [profilePhotoScope, setProfilePhotoScope] = useState<'everyone' | 'contacts' | 'except' | 'nobody'>('everyone');
   const [readReceipts, setReadReceipts] = useState(true);
   const [protectIpCalls, setProtectIpCalls] = useState(false);
   const [defaultTimerSec, setDefaultTimerSec] = useState<number>(0);
@@ -75,20 +77,46 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     keystore.isAppLockEnabled().then(setAppLockEnabled).catch(() => {});
   }, []);
 
-  const loadSessions = async () => {
+  const loadSessions = useCallback(async () => {
     try {
       const res = await voxaSecurityApi.listConnectedSessions();
       setSessions(res.sessions);
     } catch {
       setSessions([]);
     }
-  };
+  }, []);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({headerShown: section === 'main'});
+  }, [navigation, section]);
+
+  useFocusEffect(useCallback(() => {
+    if (section === 'linked_devices') void loadSessions();
+    if (section === 'main') return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSection(section.startsWith('privacy_') ? 'privacy' : 'main');
+      return true;
+    });
+    return () => listener.remove();
+  }, [loadSessions, section]));
+
+  useEffect(() => {
+    if (section !== 'privacy' && section !== 'privacy_disappearing') return;
+    let active = true;
+    voxaSecurityApi.getPrivacySettings().then(({settings}) => {
+      if (!active) return;
+      setReadReceipts(settings.readReceiptsEnabled === true);
+      setProtectIpCalls(settings.callsProtectIp === true);
+      setDefaultTimerSec(Number(settings.defaultMessageTimerSeconds) || 0);
+    }).catch(error => { if (active) Alert.alert('Privacy', error.message); });
+    return () => { active = false; };
+  }, [section]);
 
   const syncPrivacy = async (patch: Record<string, unknown>) => {
     try {
       await voxaSecurityApi.updatePrivacySettings(patch);
     } catch {
-      // Queued until backend reachable
+      Alert.alert('Privacy', 'Could not save this setting. Try again.');
     }
   };
 
@@ -115,9 +143,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         </TouchableOpacity>
         <TouchableOpacity
           onPress={async () => {
-            const ok = await promptBiometricUnlock('Verify biometric authentication to link a device');
-            if (!ok) return;
-            Alert.alert('Scan QR Code', 'Ready to scan secondary device short-lived QR linking challenge.');
+            const result = await authenticateWithBiometrics('Confirm to link a device');
+            if (result.success) navigation.navigate('DeviceLinkScanner');
+            else if (result.error && result.error !== 'Authentication canceled') Alert.alert('Link a Device', result.error);
           }}
           style={[styles.primaryBtn, { backgroundColor: theme.colors.emerald, marginBottom: 14 }]}
         >
@@ -160,101 +188,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     );
   }
 
-  if (section === 'privacy_last_seen') {
-    return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('privacy')} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Privacy</Text>
-        </TouchableOpacity>
-        <Text style={[styles.sectionHead, { color: theme.colors.textPrimary }]}>Who can see my Last Seen</Text>
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, marginBottom: 16 }]}>
-          {(['everyone', 'contacts', 'except', 'nobody'] as const).map((opt) => (
-            <TouchableOpacity
-              key={opt}
-              onPress={() => {
-                setLastSeenScope(opt);
-                syncPrivacy({ lastSeenScope: opt });
-              }}
-              style={styles.row}
-            >
-              <Text style={{ color: theme.colors.textPrimary, fontWeight: '500' }}>
-                {opt === 'everyone'
-                  ? 'Everyone'
-                  : opt === 'contacts'
-                  ? 'My Contacts'
-                  : opt === 'except'
-                  ? 'My Contacts Except...'
-                  : 'Nobody'}
-              </Text>
-              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>
-                {lastSeenScope === opt ? 'Selected' : ''}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <Text style={[styles.sectionHead, { color: theme.colors.textPrimary }]}>Who can see when I&apos;m Online</Text>
-        <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-          {(['everyone', 'same_as_last_seen'] as const).map((opt) => (
-            <TouchableOpacity
-              key={opt}
-              onPress={() => {
-                setOnlineScope(opt);
-                syncPrivacy({ onlineScope: opt });
-              }}
-              style={styles.row}
-            >
-              <Text style={{ color: theme.colors.textPrimary, fontWeight: '500' }}>
-                {opt === 'everyone' ? 'Everyone' : 'Same as Last Seen'}
-              </Text>
-              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>
-                {onlineScope === opt ? 'Selected' : ''}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </ScrollView>
-    );
+  if (section === 'privacy_last_seen' || section === 'privacy_profile_photo') {
+    return <ProfilePrivacyEditor key={section} rule={section === 'privacy_last_seen' ? 'last_seen' : 'profile_photo'}
+      onBack={() => setSection('privacy')} />;
   }
 
   if (section === 'privacy_status') {
     return <StatusAudiencePicker onBack={() => setSection('privacy')} onSaved={() => setSection('privacy')} />;
-  }
-
-  if (section === 'privacy_profile_photo') {
-    return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('privacy')} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Privacy</Text>
-        </TouchableOpacity>
-        <Text style={[styles.sectionHead, { color: theme.colors.textPrimary }]}>Who can see my Profile Photo</Text>
-        <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-          {(['everyone', 'contacts', 'except', 'nobody'] as const).map((opt) => (
-            <TouchableOpacity
-              key={opt}
-              onPress={() => {
-                setProfilePhotoScope(opt);
-                syncPrivacy({ profilePhotoScope: opt });
-              }}
-              style={styles.row}
-            >
-              <Text style={{ color: theme.colors.textPrimary, fontWeight: '500' }}>
-                {opt === 'everyone'
-                  ? 'Everyone'
-                  : opt === 'contacts'
-                  ? 'My Contacts'
-                  : opt === 'except'
-                  ? 'My Contacts Except...'
-                  : 'Nobody'}
-              </Text>
-              <Text style={{ color: theme.colors.emerald, fontWeight: '700' }}>
-                {profilePhotoScope === opt ? 'Selected' : ''}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </ScrollView>
-    );
   }
 
   if (section === 'privacy_disappearing') {
@@ -530,7 +470,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
       label: 'Linked Devices',
       icon: <Laptop size={18} color={theme.colors.emerald} />,
       onPress: () => {
-        loadSessions();
         setSection('linked_devices');
       },
     },
@@ -554,12 +493,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         style={[styles.profileRow, { backgroundColor: theme.colors.surface }]}
       >
         <View style={[styles.avatar, { backgroundColor: theme.colors.navy }]}>
-          <Text style={styles.avatarText}>{(user?.fullName || 'V').slice(0, 1).toUpperCase()}</Text>
+          {user?.avatarUrl ? <Image source={{uri:user.avatarUrl}} style={{width:'100%',height:'100%',borderRadius:100}}/>
+            : <Text style={styles.avatarText}>{(user?.fullName || 'V').slice(0, 1).toUpperCase()}</Text>}
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[styles.name, { color: theme.colors.textPrimary }]}>{user?.fullName || 'VOXA User'}</Text>
           <Text style={[styles.handle, { color: theme.colors.emerald }]}>@{user?.username || 'username'}</Text>
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{user?.bio || 'Available on VOXA'}</Text>
+          <Text style={{ color: theme.colors.emerald, fontSize: 12 }}>Edit profile</Text>
         </View>
         <ChevronRight size={18} color={theme.colors.textMuted} />
       </TouchableOpacity>

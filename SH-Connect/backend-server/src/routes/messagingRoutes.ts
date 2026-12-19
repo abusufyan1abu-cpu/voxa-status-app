@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
+import { profilePhoto, visibleProfilePhoto } from '../services/profilePhoto.js';
+import { statusVisible } from './statusRoutes.js';
 
 export const messagingRouter = express.Router();
 messagingRouter.use(requireAuth);
@@ -202,6 +204,7 @@ messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {
     fullName: z.string().min(2).max(120).optional(),
     username: z.string().regex(/^[a-z0-9_]{3,40}$/).optional(),
     bio: z.string().max(500).optional(),
+    avatarUrl: profilePhoto.nullable().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -219,9 +222,11 @@ messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {
     `UPDATE user_profiles
      SET full_name = COALESCE($1, full_name),
          bio = COALESCE($2, bio),
+         avatar_url = CASE WHEN $4 THEN $5 ELSE avatar_url END,
          updated_at = NOW()
      WHERE user_id = $3`,
-    [parsed.data.fullName ?? null, parsed.data.bio ?? null, req.auth!.userId]
+    [parsed.data.fullName ?? null, parsed.data.bio ?? null, req.auth!.userId,
+      parsed.data.avatarUrl !== undefined, parsed.data.avatarUrl ?? null]
   );
   res.json({ updated: true });
 });
@@ -232,9 +237,7 @@ const visibleContact = `u.account_status='active' AND u.id<>$1 AND NOT EXISTS (
     (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR
     (b.blocker_user_id=u.id AND b.blocked_user_id=$1))`;
 const contactFields = `u.id AS "registeredUserId", u.username, false AS "isBlocked",
-  CASE WHEN COALESCE(privacy.profile_photo_scope,p.privacy_avatar)='everyone'
-    OR (COALESCE(privacy.profile_photo_scope,p.privacy_avatar)='contacts' AND known.contact_user_id IS NOT NULL)
-    THEN p.avatar_url END AS "avatarUrl",
+  ${visibleProfilePhoto} AS "avatarUrl",
   CASE WHEN COALESCE(privacy.about_scope,'everyone')='everyone'
     OR (privacy.about_scope='contacts' AND known.contact_user_id IS NOT NULL) THEN p.bio END AS bio`;
 const contactJoins = `JOIN user_profiles p ON p.user_id=u.id
@@ -380,7 +383,7 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
   res.json({ conversations: rows.rows });
 });
 
-// IDOR-protected encrypted message history fetch
+// Presence and latest visible status for a participant in a direct chat.
 messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequest, res) => {
   const conversation = z.string().uuid().safeParse(req.params.id);
   if (!conversation.success) {
@@ -391,6 +394,10 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
   try {
     const result = await pool.query(
       `SELECT p.online_status, p.last_seen_at, privacy.online_scope,
+         ${visibleProfilePhoto} AS "avatarUrl", p.full_name AS "fullName",
+         CASE WHEN EXISTS (SELECT 1 FROM user_contacts uc WHERE uc.owner_user_id=$1 AND uc.contact_user_id=u.id)
+           THEN u.phone_e164 END AS "phoneE164",
+         latest.media_type AS "statusType", latest.text_content AS "statusText", latest.created_at AS "statusAt",
          CASE COALESCE(privacy.last_seen_scope, p.privacy_last_seen)
            WHEN 'everyone' THEN TRUE
            WHEN 'contacts' THEN known.contact_user_id IS NOT NULL
@@ -404,6 +411,12 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
        FROM conversations c
        JOIN users u ON u.id::text = ANY(string_to_array(c.direct_pair_key, ':'))
        ${contactJoins}
+       LEFT JOIN LATERAL (
+         SELECT s.media_type, s.text_content, s.created_at FROM status_updates s
+         LEFT JOIN user_privacy_settings ups ON ups.user_id=s.user_id
+         WHERE s.user_id=u.id AND ${statusVisible}
+         ORDER BY s.created_at DESC LIMIT 1
+       ) latest ON TRUE
        WHERE c.id = $2 AND c.type = 'direct'
          AND $1::uuid::text = ANY(string_to_array(c.direct_pair_key, ':'))
          AND ${visibleContact}
@@ -414,12 +427,15 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
     res.json({
       online: peer?.online_status === 'online' && (peer.last_seen_allowed || peer.online_scope === 'everyone'),
       lastSeenAt: peer?.last_seen_allowed ? peer.last_seen_at : null,
+      profile: peer ? { avatarUrl: peer.avatarUrl, fullName: peer.fullName, phoneE164: peer.phoneE164 } : null,
+      status: peer?.statusAt ? { type: peer.statusType, text: peer.statusText, createdAt: peer.statusAt } : null,
     });
   } catch {
     res.status(503).json({ message: 'Presence unavailable.' });
   }
 });
 
+// IDOR-protected encrypted message history fetch
 messagingRouter.get('/conversations/:id/messages', async (req: AuthenticatedRequest, res) => {
   const convIdCheck = z.string().uuid().safeParse(req.params.id);
   if (!convIdCheck.success) {
@@ -541,14 +557,26 @@ messagingRouter.post('/groups', async (req: AuthenticatedRequest, res) => {
       [groupId, req.auth!.userId]
     );
 
-    for (const memberId of parsed.data.memberIds) {
-      if (memberId !== req.auth!.userId) {
-        await client.query(
-          `INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-          [groupId, memberId]
-        );
-      }
-    }
+    if (parsed.data.memberIds.length) await client.query(
+      `WITH eligible AS (
+        SELECT u.id, CASE COALESCE(privacy.groups_scope, 'everyone')
+          WHEN 'everyone' THEN TRUE
+          WHEN 'contacts' THEN known.contact_user_id IS NOT NULL
+          WHEN 'except' THEN known.contact_user_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM privacy_contact_exceptions x WHERE x.user_id=u.id AND x.target_user_id=$1
+              AND x.rule_type='groups' AND x.mode='exclude')
+          ELSE FALSE END AS direct
+        FROM users u ${contactJoins}
+        WHERE u.id=ANY($2::uuid[]) AND ${visibleContact}
+          AND EXISTS (SELECT 1 FROM user_contacts saved WHERE saved.owner_user_id=$1 AND saved.contact_user_id=u.id)
+      ), added AS (
+        INSERT INTO group_members (group_id,user_id)
+        SELECT $3,id FROM eligible WHERE direct ON CONFLICT DO NOTHING
+      )
+      INSERT INTO group_invitations (group_id,invited_user_id,invited_by_user_id,status)
+      SELECT $3,id,$1,'pending' FROM eligible WHERE NOT direct ON CONFLICT DO NOTHING`,
+      [req.auth!.userId, parsed.data.memberIds, groupId]
+    );
     await client.query('COMMIT');
     res.status(201).json({ groupId });
   } catch (err) {
@@ -570,14 +598,15 @@ messagingRouter.get('/groups/:groupId/members', async (req: AuthenticatedRequest
   }
 
   const members = await pool.query(
-    `SELECT gm.user_id AS "userId", p.full_name AS "fullName", u.username, p.avatar_url AS "avatarUrl",
+    `SELECT gm.user_id AS "userId", p.full_name AS "fullName", u.username, ${visibleProfilePhoto} AS "avatarUrl",
             COALESCE(ga.role, 'member') AS role, gm.joined_at AS "joinedAt"
      FROM group_members gm
      JOIN users u ON u.id = gm.user_id
      JOIN user_profiles p ON p.user_id = u.id
+     LEFT JOIN user_privacy_settings privacy ON privacy.user_id=u.id
      LEFT JOIN group_administrators ga ON ga.group_id = gm.group_id AND ga.user_id = gm.user_id
-     WHERE gm.group_id = $1`,
-    [req.params.groupId]
+     WHERE gm.group_id = $2`,
+    [req.auth!.userId, req.params.groupId]
   );
   res.json({ members: members.rows });
 });
@@ -1093,12 +1122,13 @@ messagingRouter.get('/calls/history', async (req: AuthenticatedRequest, res) => 
   const rows = await pool.query(
     `SELECT ch.id,
             CASE WHEN ch.caller_user_id = $1 THEN ch.callee_user_id ELSE ch.caller_user_id END AS "peerUserId",
-            p.full_name AS "peerName", p.avatar_url AS "peerAvatar",
+            p.full_name AS "peerName", ${visibleProfilePhoto} AS "peerAvatar",
             ch.call_type AS "callType",
             CASE WHEN ch.caller_user_id = $1 THEN 'outgoing' ELSE 'incoming' END AS direction,
             ch.outcome, ch.duration_seconds AS "durationSeconds", ch.started_at AS "startedAt"
      FROM call_history ch
      JOIN user_profiles p ON p.user_id = CASE WHEN ch.caller_user_id = $1 THEN ch.callee_user_id ELSE ch.caller_user_id END
+     LEFT JOIN user_privacy_settings privacy ON privacy.user_id=p.user_id
      WHERE ch.caller_user_id = $1 OR ch.callee_user_id = $1
      ORDER BY ch.started_at DESC LIMIT 100`,
     [req.auth!.userId]

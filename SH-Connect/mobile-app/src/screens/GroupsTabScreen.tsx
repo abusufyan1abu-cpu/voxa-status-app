@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Plus, Search, Users } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -17,21 +18,22 @@ export const GroupsTabScreen: React.FC<Props> = ({ navigation }) => {
   const [groups, setGroups] = useState<Conversation[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const loadGroups = async () => {
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    async function loadGroups() {
     const cached = await localDb.getConversations();
-    setGroups(cached.filter((c) => c.type === 'group'));
+    if (active) setGroups(cached.filter((c) => c.type === 'group'));
     try {
       const remote = await apiRequest<{ conversations: Conversation[] }>('/api/v1/conversations');
       await localDb.upsertConversations(remote.conversations);
-      setGroups(remote.conversations.filter((c) => c.type === 'group'));
+      if (active) setGroups(remote.conversations.filter((c) => c.type === 'group'));
     } catch {
       // Uses local cache
     }
-  };
-
-  useEffect(() => {
-    loadGroups();
-  }, []);
+    }
+    void loadGroups();
+    return () => { active = false; };
+  }, []));
 
   const filtered = groups.filter((g) =>
     g.title.toLowerCase().includes(searchQuery.trim().toLowerCase())

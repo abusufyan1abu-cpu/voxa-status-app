@@ -145,14 +145,15 @@ export const BroadcastsTabScreen: React.FC<Props> = ({ navigation }) => {
         )}
       />
 
-      <Modal visible={createOpen} animationType="slide">
+      <Modal visible={createOpen} animationType="slide"
+        onRequestClose={() => createStep === 'name' ? setCreateStep('contacts') : setCreateOpen(false)}>
         <View style={[styles.modalContainer, { backgroundColor: theme.colors.background }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.colors.textPrimary }]}>
               {createStep === 'contacts' ? 'Select Contacts' : 'Name Broadcast'}
             </Text>
-            <TouchableOpacity onPress={() => setCreateOpen(false)}>
-              <Text style={{ color: theme.colors.textMuted, fontWeight: '600' }}>Cancel</Text>
+            <TouchableOpacity onPress={() => createStep === 'name' ? setCreateStep('contacts') : setCreateOpen(false)}>
+              <Text style={{ color: theme.colors.textMuted, fontWeight: '600' }}>Back</Text>
             </TouchableOpacity>
           </View>
 

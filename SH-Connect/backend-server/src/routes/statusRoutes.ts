@@ -4,12 +4,13 @@ import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
+import { visibleProfilePhoto } from '../services/profilePhoto.js';
 
 export const statusRouter = express.Router();
 statusRouter.use('/status', requireAuth);
 
 // Old statuses keep their existing privacy rules. New statuses keep their audience at publication.
-const statusVisible = `s.expires_at > NOW()
+export const statusVisible = `s.expires_at > NOW()
  AND NOT EXISTS (SELECT 1 FROM blocked_users b
    WHERE (b.blocker_user_id = s.user_id AND b.blocked_user_id = $1)
       OR (b.blocker_user_id = $1 AND b.blocked_user_id = s.user_id))
@@ -92,7 +93,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
   const viewerId = req.auth!.userId;
   const rows = await pool.query(
     `SELECT s.id, s.user_id AS "userId", p.full_name AS "authorName",
-            p.avatar_url AS "authorAvatar", s.media_type AS "mediaType",
+            ${visibleProfilePhoto} AS "authorAvatar", s.media_type AS "mediaType",
             s.text_content AS "textContent", CASE WHEN s.status_media_mime IS NOT NULL
               THEN '/api/v1/status/' || s.id || '/media' ELSE s.media_url END AS "mediaUrl",
             s.background_color AS "backgroundColor", s.created_at AS "createdAt",
@@ -100,6 +101,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
             (SELECT COUNT(*)::int FROM status_viewers sv WHERE sv.status_id = s.id) AS "viewCount"
      FROM status_updates s
      JOIN user_profiles p ON p.user_id = s.user_id
+     LEFT JOIN user_privacy_settings privacy ON privacy.user_id = s.user_id
      LEFT JOIN user_privacy_settings ups ON ups.user_id = s.user_id
      WHERE ${statusVisible}
      ORDER BY s.created_at DESC`,

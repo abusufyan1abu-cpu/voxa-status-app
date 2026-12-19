@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { ResizeMode, Video as Player } from 'expo-av';
@@ -152,25 +152,29 @@ export const StatusTabScreen: React.FC = () => {
     <Modal visible={Boolean(composer)} animationType="slide" onRequestClose={privacyOpen?()=>setPrivacyOpen(false):closed}>
       {privacyOpen ? <StatusAudiencePicker onBack={()=>setPrivacyOpen(false)}
         onSaved={next=>{setAudience(next);setAudienceError('');setPrivacyOpen(false);}}/> :
-        <View style={[styles.container,{backgroundColor:background}]}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.container,{backgroundColor:background}]}>
           <View style={styles.header}><Pressable onPress={closed} disabled={publishing} accessibilityLabel="Back"><ArrowLeft color={emerald}/></Pressable>
             <Text style={[styles.heading,ink]}>New status</Text><View /></View>
-          <ScrollView contentContainerStyle={styles.preview}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.preview}>
             {composer?.type==='image' && <Image style={styles.media} source={{uri:composer.asset.uri}} resizeMode="contain" accessibilityLabel="Status photo preview"/>}
             {composer?.type==='video' && <Player style={styles.media} source={{uri:composer.asset.uri}} useNativeControls resizeMode={ResizeMode.CONTAIN}/>}
-            <TextInput style={[styles.input,{borderColor:border,color:textPrimary}]} value={caption} onChangeText={setCaption}
-              placeholder={composer?.type==='text'?'Write a status…':'Add a caption…'} placeholderTextColor={textMuted}
-              multiline maxLength={700} autoFocus={composer?.type==='text'} editable={!publishing}/>
-            {audienceError ? <Text accessibilityRole="alert" style={{color:danger}}>{audienceError}</Text>:null}
+            {composer?.type==='text' && <TextInput style={[styles.statusText,{color:textPrimary}]} value={caption} onChangeText={setCaption}
+              placeholder="Write a status…" placeholderTextColor={textMuted} multiline maxLength={700} autoFocus editable={!publishing}/>}
           </ScrollView>
-          <View style={styles.footer}>
+          <View style={[styles.footer,{backgroundColor:surface,borderTopColor:border}]}>
+            {composer?.type!=='text' && <TextInput style={[styles.caption,{backgroundColor:theme.colors.surfaceSecondary,color:textPrimary}]}
+              value={caption} onChangeText={setCaption} placeholder="Add a caption…" placeholderTextColor={textMuted}
+              multiline maxLength={700} editable={!publishing}/>}
+            {audienceError ? <Text accessibilityRole="alert" style={{color:danger}}>{audienceError}</Text>:null}
+            <View style={styles.actions}>
             <Pressable onPress={()=>setPrivacyOpen(true)} disabled={publishing} style={styles.audience}>
               <Users size={18} color={emerald}/><Text style={ink}>{audience ? 'Share with · '+statusAudienceLabel(audience):'Set status audience'}</Text>
             </Pressable>
             <Pressable onPress={shareStatus} disabled={cannotShare} accessibilityLabel="Share status" accessibilityState={{disabled:cannotShare}}
               style={[styles.icon,{backgroundColor:emerald,opacity:cannotShare?0.45:1}]}><Send size={20} color="#fff"/></Pressable>
+            </View>
           </View>
-        </View>}
+        </KeyboardAvoidingView>}
     </Modal>
     <Modal visible={Boolean(preview)} animationType="fade" onRequestClose={()=>setPreview(null)}>
       <View style={[styles.container,{backgroundColor:background}]}>
@@ -199,7 +203,9 @@ const styles=StyleSheet.create({
   name:{fontSize:16,fontWeight:'700'},
   preview:{flexGrow:1,padding:16,gap:14,justifyContent:'center'},
   media:{height:300,width:'100%'},
-  input:{minHeight:75,borderWidth:1,borderRadius:10,padding:12,textAlignVertical:'top'},
-  footer:{padding:16,flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12},
+  statusText:{minHeight:125,textAlign:'center',textAlignVertical:'center',fontSize:26,fontWeight:'600'},
+  caption:{minHeight:44,maxHeight:110,borderRadius:22,paddingHorizontal:15,paddingVertical:10},
+  footer:{padding:12,gap:8,borderTopWidth:StyleSheet.hairlineWidth},
+  actions:{flexDirection:'row',alignItems:'center',gap:12},
   audience:{flex:1,flexDirection:'row',alignItems:'center',gap:8,minHeight:44},
 });

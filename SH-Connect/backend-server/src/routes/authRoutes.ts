@@ -11,6 +11,7 @@ import {
 import { isValidPhoneNumber } from 'libphonenumber-js';
 import { requestEmailOtp, verifyEmailOtp, consumeEmailProof } from '../services/emailOtpService.js';
 import { verifySensitiveReauth } from './settingsRoutes.js';
+import { profilePhoto } from '../services/profilePhoto.js';
 
 export const authRouter = express.Router();
 const emailSchema = z.string().trim().email().max(255).toLowerCase();
@@ -126,6 +127,7 @@ authRouter.post('/register', async (req, res) => {
     fullName: z.string().min(2).max(120),
     username: z.string().regex(/^[a-z0-9_]{3,40}$/),
     bio: z.string().max(500).optional().default(''),
+    avatarUrl: profilePhoto.optional(),
     devicePlatform: z.string().optional().default('android'),
     deviceName: z.string().max(120).optional(),
   });
@@ -164,8 +166,8 @@ authRouter.post('/register', async (req, res) => {
     const userId = userInsert.rows[0].id;
 
     await client.query(
-      `INSERT INTO user_profiles (user_id, full_name, bio) VALUES ($1, $2, $3)`,
-      [userId, parsed.data.fullName, parsed.data.bio]
+      `INSERT INTO user_profiles (user_id, full_name, bio, avatar_url) VALUES ($1, $2, $3, $4)`,
+      [userId, parsed.data.fullName, parsed.data.bio, parsed.data.avatarUrl ?? null]
     );
 
 
@@ -207,6 +209,7 @@ authRouter.post('/register', async (req, res) => {
         fullName: parsed.data.fullName,
         username: parsed.data.username,
         bio: parsed.data.bio,
+        avatarUrl: parsed.data.avatarUrl ?? null,
         onlineStatus: 'online',
         privacyLastSeen: 'contacts',
         privacyAvatar: 'everyone',

@@ -182,7 +182,7 @@ export const BroadcastDetailScreen: React.FC<Props> = ({ route, navigation }) =>
         </TouchableOpacity>
       </View>
 
-      <Modal visible={infoOpen} animationType="slide">
+      <Modal visible={infoOpen} animationType="slide" onRequestClose={() => setInfoOpen(false)}>
         <View style={[styles.modalContainer, { backgroundColor: theme.colors.background }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: theme.colors.textPrimary }]}>Broadcast Information</Text>

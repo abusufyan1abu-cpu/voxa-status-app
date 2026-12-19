@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +12,7 @@ import {
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/services/apiClient';
+import { chooseProfilePhoto } from '@/services/profilePhoto';
 
 export const ProfileScreen: React.FC = () => {
   const { theme } = useAppTheme();
@@ -20,6 +22,8 @@ export const ProfileScreen: React.FC = () => {
   const [username, setUsername] = useState(user?.username || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [saving, setSaving] = useState(false);
+  const [avatar, setAvatar] = useState<string | null | undefined>(undefined);
+  const photo = avatar === undefined ? user?.avatarUrl : avatar;
 
   const handleSave = async () => {
     setSaving(true);
@@ -30,6 +34,7 @@ export const ProfileScreen: React.FC = () => {
           fullName: fullName.trim(),
           username: username.trim().toLowerCase(),
           bio: bio.trim(),
+          avatarUrl: avatar,
         }),
       });
       await refreshProfile();
@@ -45,10 +50,21 @@ export const ProfileScreen: React.FC = () => {
     <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
       <View style={[styles.headerCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
         <View style={[styles.avatarCircle, { backgroundColor: theme.colors.navy }]}>
-          <Text style={styles.avatarInitial}>
+          {photo ? <Image source={{uri: photo}} style={styles.photo}/> : <Text style={styles.avatarInitial}>
             {(user?.fullName || 'S').slice(0, 1).toUpperCase()}
-          </Text>
+          </Text>}
         </View>
+        <TouchableOpacity disabled={saving} onPress={async () => {
+          try {
+            const selected = await chooseProfilePhoto();
+            if (selected) setAvatar(selected);
+          } catch (error) { Alert.alert('Profile photo', (error as Error).message); }
+        }} style={styles.photoAction}>
+          <Text style={{color:theme.colors.emerald, fontWeight:'700'}}>{photo ? 'Change profile photo' : 'Add profile photo'}</Text>
+        </TouchableOpacity>
+        {photo && <TouchableOpacity disabled={saving} onPress={() => setAvatar(null)} style={styles.photoAction}>
+          <Text style={{color:theme.colors.danger}}>Remove photo</Text>
+        </TouchableOpacity>}
         <Text style={[styles.displayName, { color: theme.colors.textPrimary }]}>
           {user?.fullName || 'VOXA User'}
         </Text>
@@ -102,6 +118,8 @@ const styles = StyleSheet.create({
   container: { flexGrow: 1, padding: 16 },
   headerCard: { alignItems: 'center', padding: 20, borderRadius: 14, borderWidth: 1, marginBottom: 14 },
   avatarCircle: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center' },
+  photo: { width: 76, height: 76, borderRadius: 38 },
+  photoAction: { minHeight: 40, justifyContent: 'center' },
   avatarInitial: { color: '#FFFFFF', fontSize: 30, fontWeight: '700' },
   displayName: { fontSize: 20, fontWeight: '700', marginTop: 12 },
   username: { fontSize: 14, fontWeight: '600', marginTop: 2 },

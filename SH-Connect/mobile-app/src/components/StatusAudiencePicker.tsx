@@ -29,6 +29,7 @@ export function StatusAudiencePicker({ onBack, onSaved }: { onBack: () => void; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [remembered, setRemembered] = useState<Partial<Record<StatusAudience['scope'], string[]>>>({});
 
   useEffect(() => {
     let current = true;
@@ -64,7 +65,11 @@ export function StatusAudiencePicker({ onBack, onSaved }: { onBack: () => void; 
         <Text style={{color: fg}}>Who can see my status updates</Text>
         {options.map(([scope, label]) => <Pressable key={scope} style={styles.row} disabled={busy}
           accessibilityRole="radio" accessibilityState={{checked:audience.scope===scope}}
-          onPress={() => setAudience(current => current && current.scope!==scope ? { ...current, scope, ids:[] } : current)}>
+          onPress={() => {
+            if (audience.scope === scope) return;
+            setRemembered(previous => ({...previous,[audience.scope]:audience.ids}));
+            setAudience({...audience,scope,ids:remembered[scope] ?? []});
+          }}>
           <Text style={{color: fg}}>{label}</Text><Text style={{color:accent}}>{audience.scope===scope?'✓':''}</Text>
         </Pressable>)}
         {audience.scope !== 'contacts' && (audience.contacts.length ? [...audience.contacts].sort((a,b)=>a.name.localeCompare(b.name)).map(contact => {
@@ -75,7 +80,9 @@ export function StatusAudiencePicker({ onBack, onSaved }: { onBack: () => void; 
             <Text style={{color:fg}}>{contact.name}</Text><Text style={{color:accent}}>{checked?'✓':'○'}</Text>
           </Pressable>;
         }) : <Text style={{color:fg}}>No registered contacts available.</Text>)}
-        <Pressable style={[styles.done, { backgroundColor:accent }]} onPress={save}
+        {audience.scope === 'only_with' && !audience.ids.length &&
+          <Text style={{color:theme.colors.textSecondary}}>Select at least one saved VOXA contact.</Text>}
+        <Pressable style={[styles.done, { backgroundColor:accent, opacity:audience.scope==='only_with' && !audience.ids.length ? 0.5 : 1 }]} onPress={save}
           disabled={busy || (audience.scope==='only_with' && !audience.ids.length)}>
           <Text style={styles.doneText}>{busy?'Saving…':'Done'}</Text>
         </Pressable>

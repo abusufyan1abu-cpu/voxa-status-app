@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Image,
   Modal,
   FlatList,
@@ -12,7 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import * as ImagePicker from 'expo-image-picker';
+import { chooseProfilePhoto } from '@/services/profilePhoto';
 import { CountryCode, getCountries, getCountryCallingCode } from 'libphonenumber-js';
 import { VoxaLogo } from '@/components/VoxaLogo';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -62,6 +63,21 @@ export const RegistrationScreen: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (step === 'email') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!loading) {
+        setStep('email');
+        setPassword('');
+        setPin('');
+        setShowSecurity(false);
+        setErrorBanner(null);
+      }
+      return true;
+    });
+    return () => subscription.remove();
+  }, [step, loading]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -159,20 +175,10 @@ export const RegistrationScreen: React.FC = () => {
   };
 
   const handlePickAvatar = async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert('Permission needed', 'Allow photo library access to choose a profile picture.');
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
-    if (!result.canceled && result.assets[0]) {
-      setAvatarUri(result.assets[0].uri);
-    }
+    try {
+      const selected = await chooseProfilePhoto();
+      if (selected) setAvatarUri(selected);
+    } catch (error) { Alert.alert('Profile photo', (error as Error).message); }
   };
 
   const handleCompleteRegistration = async () => {
@@ -205,7 +211,7 @@ export const RegistrationScreen: React.FC = () => {
             fullName: fullName.trim(),
             username: username.trim().toLowerCase(),
             bio: bio.trim(),
-            avatarUri,
+            avatarUrl: avatarUri ?? undefined,
             devicePlatform: 'android',
           }),
         },

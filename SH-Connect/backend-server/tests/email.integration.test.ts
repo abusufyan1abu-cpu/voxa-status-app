@@ -120,17 +120,42 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const knownLastSeen = '2026-01-02T03:04:05.000Z';
   await pool.query("UPDATE user_profiles SET online_status='offline', last_seen_at=$2 WHERE user_id=$1",
     [a.user.id, knownLastSeen]);
-  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:knownLastSeen});
-  assert.deepEqual(await call(presencePath,undefined,c.accessToken), {online:false,lastSeenAt:null});
-  await pool.query("UPDATE user_privacy_settings SET last_seen_scope='nobody' WHERE user_id=$1", [a.user.id]);
-  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:null});
-  await pool.query("UPDATE user_privacy_settings SET last_seen_scope='except' WHERE user_id=$1", [a.user.id]);
-  await pool.query("INSERT INTO privacy_contact_exceptions(user_id, rule_type, target_user_id, mode) VALUES($1,'last_seen',$2,'exclude')",
-    [a.user.id,b.user.id]);
-  assert.deepEqual(await call(presencePath,undefined,b.accessToken), {online:false,lastSeenAt:null});
+  assert.equal((await call(presencePath,undefined,b.accessToken)).lastSeenAt, knownLastSeen);
+  assert.equal((await call(presencePath,undefined,c.accessToken)).profile, null);
+  const avatarUrl = 'data:image/jpeg;base64,/9j/2Q==';
+  await call('/profile/me',{avatarUrl},a.accessToken,200,'PATCH');
+  assert.equal((await call('/profile/me',undefined,a.accessToken)).avatarUrl, avatarUrl);
+  assert.equal((await call(presencePath,undefined,b.accessToken)).profile.avatarUrl, avatarUrl);
+  await call('/privacy',{lastSeenScope:'nobody', profilePhotoScope:'nobody'},a.accessToken,200,'PUT');
+  assert.equal((await call(presencePath,undefined,b.accessToken)).lastSeenAt, null);
+  assert.equal((await call(presencePath,undefined,b.accessToken)).profile.avatarUrl, null);
+  await call('/privacy',{
+    lastSeenScope:'except',lastSeenExcludedIds:[b.user.id],profilePhotoScope:'except',profilePhotoExcludedIds:[b.user.id],
+  },a.accessToken,200,'PUT');
+  const savedPrivacy = await call('/privacy',undefined,a.accessToken);
+  assert.equal(savedPrivacy.settings.lastSeenScope, 'except');
+  assert.equal(savedPrivacy.exceptions.filter(x => x.targetUserId === b.user.id).length,2);
+  assert.equal((await call(presencePath,undefined,b.accessToken)).lastSeenAt, null);
+  assert.equal((await call(presencePath,undefined,b.accessToken)).profile.avatarUrl, null);
   const receiverList = (await call('/conversations',undefined,b.accessToken)).conversations;
   assert.equal(receiverList[0].peerUserId,a.user.id);
   assert.equal(receiverList[0].unreadCount,0);
+  const solo = await call('/groups',{name:'Solo test group',memberIds:[]},a.accessToken,201);
+  const selected = await call('/groups',{name:'Group with a saved contact',memberIds:[b.user.id]},a.accessToken,201);
+  assert.equal((await call('/groups/'+solo.groupId+'/members',undefined,a.accessToken)).members.length,1);
+  assert.equal((await call('/groups/'+selected.groupId+'/members',undefined,a.accessToken)).members.length,2);
+  assert.ok((await call('/conversations',undefined,a.accessToken)).conversations.some(g => g.groupId === solo.groupId));
+  const link = await call('/devices/link-challenge',{
+    deviceName:'Test scanner peer',deviceType:'android_linked',ephemeralPubB64:Buffer.alloc(32,7).toString('base64'),
+  },undefined,201);
+  const qr = JSON.parse(link.qrPayload);
+  assert.equal(qr.v,1);
+  assert.match(qr.tok,/^[A-Za-z0-9_-]{43}$/);
+  const linkCode = {challengeId:qr.cid,challengeToken:qr.tok};
+  assert.equal((await call('/devices/link-poll',linkCode)).status,'pending');
+  await call('/devices/link-approve',{...linkCode,biometricVerifiedAtClient:true},a.accessToken);
+  assert.equal((await call('/devices/link-poll',linkCode)).userId,a.user.id);
+  await call('/devices/link-poll',linkCode,undefined,409);
 
   async function connectTestDevice(token: string) {
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/socket.io/?EIO=4&transport=websocket');
@@ -205,6 +230,8 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const ids=[b.user.id];
   await call('/status/audience',{scope:'only_with',ids},a.accessToken,200,'PUT');
   await call('/status',{mediaType:'text',textContent:'Test',expectedAudience:JSON.stringify(['only_with',ids])},a.accessToken,201);
+  assert.equal((await call(presencePath,undefined,b.accessToken)).status.text,'Test');
+  assert.equal((await call(presencePath,undefined,c.accessToken)).status,null);
   assert.equal((await call('/status',undefined,b.accessToken)).statuses.length,1);
   assert.equal((await call('/status',undefined,c.accessToken)).statuses.length,0);
   await call('/contacts/confirmed',{...confirm,saved:false},a.accessToken);

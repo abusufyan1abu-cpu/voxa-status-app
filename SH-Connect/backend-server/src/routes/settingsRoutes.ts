@@ -591,8 +591,10 @@ settingsRouter.get('/privacy', async (req: AuthenticatedRequest, res) => {
 settingsRouter.put('/privacy', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     lastSeenScope: z.enum(['everyone', 'contacts', 'except', 'nobody']).optional(),
+    lastSeenExcludedIds: z.array(z.string().uuid()).max(5000).optional(),
     onlineScope: z.enum(['everyone', 'same_as_last_seen']).optional(),
     profilePhotoScope: z.enum(['everyone', 'contacts', 'except', 'nobody']).optional(),
+    profilePhotoExcludedIds: z.array(z.string().uuid()).max(5000).optional(),
     aboutScope: z.enum(['everyone', 'contacts', 'except', 'nobody']).optional(),
     statusScope: z.enum(['contacts', 'except', 'only_with']).optional(),
     groupsScope: z.enum(['everyone', 'contacts', 'except', 'nobody']).optional(),
@@ -623,62 +625,82 @@ settingsRouter.put('/privacy', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  await pool.query(
-    `INSERT INTO user_privacy_settings (user_id) VALUES ($1) ON CONFLICT DO NOTHING`,
-    [req.auth!.userId]
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO user_privacy_settings (user_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+      [req.auth!.userId]
+    );
 
-  const d = parsed.data;
-  await pool.query(
-    `UPDATE user_privacy_settings SET
-      last_seen_scope = COALESCE($1, last_seen_scope),
-      online_scope = COALESCE($2, online_scope),
-      profile_photo_scope = COALESCE($3, profile_photo_scope),
-      about_scope = COALESCE($4, about_scope),
-      status_scope = COALESCE($5, status_scope),
-      groups_scope = COALESCE($6, groups_scope),
-      calls_silence_unknown = COALESCE($7, calls_silence_unknown),
-      calls_contacts_only = COALESCE($8, calls_contacts_only),
-      calls_protect_ip = COALESCE($9, calls_protect_ip),
-      read_receipts_enabled = COALESCE($10, read_receipts_enabled),
-      default_message_timer_seconds = COALESCE($11, default_message_timer_seconds),
-      app_lock_enabled = COALESCE($12, app_lock_enabled),
-      app_lock_timeout_seconds = COALESCE($13, app_lock_timeout_seconds),
-      app_lock_hide_previews = COALESCE($14, app_lock_hide_previews),
-      security_key_alerts = COALESCE($15, security_key_alerts),
-      block_unknown_messages = COALESCE($16, block_unknown_messages),
-      keep_chats_archived = COALESCE($17, keep_chats_archived),
-      chat_theme = COALESCE($18, chat_theme),
-      default_wallpaper = COALESCE($19, default_wallpaper),
-      font_size = COALESCE($20, font_size),
-      updated_at = NOW()
-     WHERE user_id = $21`,
-    [
-      d.lastSeenScope ?? null,
-      d.onlineScope ?? null,
-      d.profilePhotoScope ?? null,
-      d.aboutScope ?? null,
-      d.statusScope ?? null,
-      d.groupsScope ?? null,
-      d.callsSilenceUnknown ?? null,
-      d.callsContactsOnly ?? null,
-      d.callsProtectIp ?? null,
-      d.readReceiptsEnabled ?? null,
-      d.defaultMessageTimerSeconds ?? null,
-      d.appLockEnabled ?? null,
-      d.appLockTimeoutSeconds ?? null,
-      d.appLockHidePreviews ?? null,
-      d.securityKeyAlerts ?? null,
-      d.blockUnknownMessages ?? null,
-      d.keepChatsArchived ?? null,
-      d.chatTheme ?? null,
-      d.defaultWallpaper ?? null,
-      d.fontSize ?? null,
-      req.auth!.userId,
-    ]
-  );
+    const d = parsed.data;
+    await client.query(
+      `UPDATE user_privacy_settings SET
+        last_seen_scope = COALESCE($1, last_seen_scope),
+        online_scope = COALESCE($2, online_scope),
+        profile_photo_scope = COALESCE($3, profile_photo_scope),
+        about_scope = COALESCE($4, about_scope),
+        status_scope = COALESCE($5, status_scope),
+        groups_scope = COALESCE($6, groups_scope),
+        calls_silence_unknown = COALESCE($7, calls_silence_unknown),
+        calls_contacts_only = COALESCE($8, calls_contacts_only),
+        calls_protect_ip = COALESCE($9, calls_protect_ip),
+        read_receipts_enabled = COALESCE($10, read_receipts_enabled),
+        default_message_timer_seconds = COALESCE($11, default_message_timer_seconds),
+        app_lock_enabled = COALESCE($12, app_lock_enabled),
+        app_lock_timeout_seconds = COALESCE($13, app_lock_timeout_seconds),
+        app_lock_hide_previews = COALESCE($14, app_lock_hide_previews),
+        security_key_alerts = COALESCE($15, security_key_alerts),
+        block_unknown_messages = COALESCE($16, block_unknown_messages),
+        keep_chats_archived = COALESCE($17, keep_chats_archived),
+        chat_theme = COALESCE($18, chat_theme),
+        default_wallpaper = COALESCE($19, default_wallpaper),
+        font_size = COALESCE($20, font_size),
+        updated_at = NOW()
+       WHERE user_id = $21`,
+      [
+        d.lastSeenScope ?? null,
+        d.onlineScope ?? null,
+        d.profilePhotoScope ?? null,
+        d.aboutScope ?? null,
+        d.statusScope ?? null,
+        d.groupsScope ?? null,
+        d.callsSilenceUnknown ?? null,
+        d.callsContactsOnly ?? null,
+        d.callsProtectIp ?? null,
+        d.readReceiptsEnabled ?? null,
+        d.defaultMessageTimerSeconds ?? null,
+        d.appLockEnabled ?? null,
+        d.appLockTimeoutSeconds ?? null,
+        d.appLockHidePreviews ?? null,
+        d.securityKeyAlerts ?? null,
+        d.blockUnknownMessages ?? null,
+        d.keepChatsArchived ?? null,
+        d.chatTheme ?? null,
+        d.defaultWallpaper ?? null,
+        d.fontSize ?? null,
+        req.auth!.userId,
+      ]
+    );
 
-  res.json({ updated: true });
+    for (const [rule, ids] of [
+      ['last_seen', d.lastSeenExcludedIds],
+      ['profile_photo', d.profilePhotoExcludedIds],
+    ] as const) {
+      if (!ids) continue;
+      await client.query('DELETE FROM privacy_contact_exceptions WHERE user_id=$1 AND rule_type=$2', [req.auth!.userId, rule]);
+      await client.query(`INSERT INTO privacy_contact_exceptions (user_id,rule_type,target_user_id,mode)
+        SELECT DISTINCT $1::uuid,$2::varchar,uc.contact_user_id,'exclude' FROM user_contacts uc
+        WHERE uc.owner_user_id=$1 AND uc.contact_user_id=ANY($3::uuid[])`, [req.auth!.userId, rule, ids]);
+    }
+    await client.query('COMMIT');
+    res.json({ updated: true });
+  } catch {
+    await client.query('ROLLBACK');
+    res.status(503).json({ message: 'Could not save privacy settings. Try again.' });
+  } finally {
+    client.release();
+  }
 });
 
 settingsRouter.put('/privacy/exceptions/:ruleType', async (req: AuthenticatedRequest, res) => {

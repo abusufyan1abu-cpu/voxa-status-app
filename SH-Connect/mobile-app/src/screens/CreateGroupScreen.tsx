@@ -1,25 +1,72 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
+import type { SyncedContact } from '@/types/models';
+
+export function SelectGroupContactsScreen({navigation}: {
+  navigation:{navigate:(screen:'CreateGroupDetails', params:{memberIds:string[]})=>void};
+}) {
+  const {theme:{colors}} = useAppTheme();
+  const [contacts, setContacts] = useState<SyncedContact[]>([]);
+  const [memberIds, setMemberIds] = useState<string[]>([]);
+  const [search, setSearch] = useState('');
+  const [notice, setNotice] = useState('Loading contacts…');
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{contacts:SyncedContact[]}>('/api/v1/contacts').then(result => {
+      if (active) {
+        setContacts(result.contacts);
+        setNotice(result.contacts.length ? '' : 'No saved VOXA contacts. You can continue and add people later.');
+      }
+    }).catch(error => {if (active) setNotice(error.message);});
+    return () => {active = false;};
+  }, []);
+
+  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.container,{backgroundColor:colors.background}]}>
+    <TextInput value={search} onChangeText={setSearch} placeholder="Search contacts"
+      placeholderTextColor={colors.textMuted} style={[styles.input,{color:colors.textPrimary,borderColor:colors.border}]}/>
+    {notice ? <Text style={{color:colors.textSecondary}}>{notice}</Text> : null}
+    {contacts.filter(c => c.savedName.toLowerCase().includes(search.trim().toLowerCase())).map(contact => {
+      const id = contact.registeredUserId!;
+      const checked = memberIds.includes(id);
+      return <TouchableOpacity key={contact.id} accessibilityRole="checkbox" accessibilityState={{checked}}
+        onPress={() => setMemberIds(current => checked ? current.filter(value => value !== id)
+          : current.length < 999 ? [...current,id] : current)}
+        style={[styles.toggleRow,{borderColor:colors.border,marginBottom:0}]}>
+        <Text style={{color:colors.textPrimary,flex:1}}>{contact.savedName}</Text>
+        <Text style={{color:colors.emerald}}>{checked?'✓':'○'}</Text>
+      </TouchableOpacity>;
+    })}
+    <TouchableOpacity onPress={() => navigation.navigate('CreateGroupDetails',{memberIds})}
+      style={[styles.button,{backgroundColor:colors.emerald,marginTop:16}]}>
+      <Text style={styles.buttonText}>{memberIds.length ? 'Next ('+memberIds.length+')' : 'Continue without contacts'}</Text>
+    </TouchableOpacity>
+  </ScrollView>;
+}
 
 interface Props {
+  route: {params:{memberIds:string[]}};
   navigation: {
-    goBack: () => void;
+    pop: (count?: number) => void;
   };
 }
 
-export const CreateGroupScreen: React.FC<Props> = ({ navigation }) => {
+export const CreateGroupScreen: React.FC<Props> = ({ navigation, route }) => {
   const { theme } = useAppTheme();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [onlyAdminsCanSend, setOnlyAdminsCanSend] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const handleCreateGroup = async () => {
+    if (creating) return;
     if (!name.trim()) {
       Alert.alert('Group Name Required', 'Enter a group name.');
       return;
     }
+    setCreating(true);
     try {
       await apiRequest('/api/v1/groups', {
         method: 'POST',
@@ -27,27 +74,28 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation }) => {
           name: name.trim(),
           description: description.trim(),
           onlyAdminsCanSend,
-          memberIds: [],
+          memberIds: route.params.memberIds,
         }),
       });
-      navigation.goBack();
+      navigation.pop(2);
     } catch (err) {
       Alert.alert('Create Group', (err as Error).message);
-    }
+    } finally { setCreating(false); }
   };
 
   return (
     <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
       <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-        <Text style={[styles.title, { color: theme.colors.textPrimary }]}>New Business Group</Text>
+      <Text style={[styles.title, { color: theme.colors.textPrimary }]}>New group</Text>
         <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
-          Supports up to 1,000 members per group enforced on the backend server.
+          {route.params.memberIds.length ? route.params.memberIds.length + ' selected' : 'Only you for now'}
         </Text>
 
         <TextInput
           value={name}
           onChangeText={setName}
           placeholder="Group name"
+          maxLength={120}
           placeholderTextColor={theme.colors.textMuted}
           style={[
             styles.input,
@@ -63,6 +111,7 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation }) => {
           value={description}
           onChangeText={setDescription}
           placeholder="Group description (optional)"
+          maxLength={500}
           placeholderTextColor={theme.colors.textMuted}
           multiline
           style={[
@@ -89,9 +138,10 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation }) => {
 
         <TouchableOpacity
           onPress={handleCreateGroup}
+          disabled={creating}
           style={[styles.button, { backgroundColor: theme.colors.emerald }]}
         >
-          <Text style={styles.buttonText}>Create Group</Text>
+          <Text style={styles.buttonText}>{creating ? 'Creating…' : 'Create Group'}</Text>
         </TouchableOpacity>
       </View>
     </ScrollView>

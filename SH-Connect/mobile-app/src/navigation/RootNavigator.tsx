@@ -2,10 +2,10 @@ import React from 'react';
 import type { ComponentProps } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { AppState, Pressable } from 'react-native';
+import { AppState, Pressable, StyleSheet, View } from 'react-native';
 import { socketService } from '@/services/socketClient';
 import { useNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
-import { ChevronLeft, Megaphone, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
+import { ChevronLeft, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
 import { SplashScreen } from '@/screens/SplashScreen';
@@ -17,30 +17,34 @@ import { GroupsTabScreen } from '@/screens/GroupsTabScreen';
 import { CallsTabScreen } from '@/screens/CallsTabScreen';
 import { SettingsScreen } from '@/screens/SettingsScreen';
 import { PersonalChatScreen } from '@/screens/PersonalChatScreen';
-import { CreateGroupScreen } from '@/screens/CreateGroupScreen';
+import { CreateGroupScreen, SelectGroupContactsScreen } from '@/screens/CreateGroupScreen';
 import { GroupChatScreen } from '@/screens/GroupChatScreen';
 import { BroadcastDetailScreen } from '@/screens/BroadcastDetailScreen';
 import { CallScreen } from '@/screens/CallScreen';
 import { ContactsScreen } from '@/screens/ContactsScreen';
 import { ProfileScreen } from '@/screens/ProfileScreen';
 import { LegalScreen } from '@/screens/LegalScreen';
+import { DeviceLinkScannerScreen } from '@/screens/DeviceLinkScannerScreen';
 
 type RootRoutes = {
   Registration: undefined;
   MainTabs: undefined;
   PersonalChat: ComponentProps<typeof PersonalChatScreen>['route']['params'];
   CreateGroup: undefined;
+  CreateGroupDetails: ComponentProps<typeof CreateGroupScreen>['route']['params'];
   GroupChat: ComponentProps<typeof GroupChatScreen>['route']['params'];
   BroadcastsList: undefined;
   BroadcastDetail: ComponentProps<typeof BroadcastDetailScreen>['route']['params'];
   CallScreen: ComponentProps<typeof CallScreen>['route']['params'];
   Contacts: undefined;
   Profile: undefined;
+  DeviceLinkScanner: undefined;
   Legal: ComponentProps<typeof LegalScreen>['route']['params'];
 };
 
 const Stack = createNativeStackNavigator<RootRoutes>();
 const Tab = createBottomTabNavigator();
+const tabIcons = {Chats:MessageSquare,Status:Radio,Groups:Users,Calls:Phone,Settings};
 
 function BackButton({ onPress, color }: { onPress: () => void; color: string }) {
   return (
@@ -57,24 +61,29 @@ function MainTabs() {
   return (
     <Tab.Navigator
       initialRouteName="Chats"
-      backBehavior="history"
+      backBehavior="fullHistory"
       screenOptions={({ navigation, route }) => ({
-        headerShown: route.name !== 'Chats',
+        headerShown: route.name !== 'Chats' || navigation.canGoBack(),
         headerStyle: { backgroundColor: theme.colors.surface },
         headerTintColor: theme.colors.textPrimary,
-        headerLeft: () => <BackButton color={theme.colors.textPrimary} onPress={() => {
-          if (navigation.canGoBack()) navigation.goBack();
-          else navigation.navigate('Chats');
-        }} />,
+        headerLeft: () => navigation.canGoBack()
+          ? <BackButton color={theme.colors.textPrimary} onPress={() => navigation.goBack()} />
+          : null,
         tabBarStyle: {
           backgroundColor: theme.colors.surface,
           borderTopColor: theme.colors.border,
-          height: 64,
-          paddingBottom: 6,
+          borderTopWidth: StyleSheet.hairlineWidth,
           paddingTop: 4,
         },
         tabBarActiveTintColor: theme.colors.emerald,
-        tabBarInactiveTintColor: theme.colors.textMuted,
+        tabBarInactiveTintColor: theme.colors.textSecondary,
+        tabBarLabelStyle: {fontSize:11,fontWeight:'600'},
+        tabBarIcon: ({color,focused}) => {
+          const Icon = tabIcons[route.name as keyof typeof tabIcons];
+          return <View style={[tabStyles.icon, focused && {backgroundColor:theme.colors.surfaceSecondary}]}>
+            <Icon size={23} strokeWidth={focused ? 2.5 : 1.8} color={color}/>
+          </View>;
+        },
       })}
     >
       <Tab.Screen
@@ -82,7 +91,6 @@ function MainTabs() {
         component={ChatsTabScreen}
         options={{
           tabBarLabel: 'Chats',
-          tabBarIcon: ({ color, size }) => <MessageSquare color={color} size={size} />,
         }}
       />
       <Tab.Screen
@@ -90,15 +98,6 @@ function MainTabs() {
         component={StatusTabScreen}
         options={{
           tabBarLabel: 'Status',
-          tabBarIcon: ({ color, size }) => <Radio color={color} size={size} />,
-        }}
-      />
-      <Tab.Screen
-        name="Broadcasts"
-        component={BroadcastsTabScreen}
-        options={{
-          tabBarLabel: 'Broadcasts',
-          tabBarIcon: ({ color, size }) => <Megaphone color={color} size={size} />,
         }}
       />
       <Tab.Screen
@@ -106,7 +105,6 @@ function MainTabs() {
         component={GroupsTabScreen}
         options={{
           tabBarLabel: 'Groups',
-          tabBarIcon: ({ color, size }) => <Users color={color} size={size} />,
         }}
       />
       <Tab.Screen
@@ -114,7 +112,6 @@ function MainTabs() {
         component={CallsTabScreen}
         options={{
           tabBarLabel: 'Calls',
-          tabBarIcon: ({ color, size }) => <Phone color={color} size={size} />,
         }}
       />
       <Tab.Screen
@@ -122,7 +119,6 @@ function MainTabs() {
         component={SettingsScreen}
         options={{
           tabBarLabel: 'Settings',
-          tabBarIcon: ({ color, size }) => <Settings color={color} size={size} />,
         }}
       />
     </Tab.Navigator>
@@ -187,7 +183,10 @@ export const RootNavigator: React.FC = () => {
           <>
             <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
             <Stack.Screen name="PersonalChat">{props => <PersonalChatScreen {...props} />}</Stack.Screen>
-            <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
+            <Stack.Screen name="CreateGroup" component={SelectGroupContactsScreen} options={{ title: 'Select contacts' }} />
+            <Stack.Screen name="CreateGroupDetails" options={{ title: 'Group details' }}>
+              {props => <CreateGroupScreen {...props} />}
+            </Stack.Screen>
             <Stack.Screen name="GroupChat">{props => <GroupChatScreen {...props} />}</Stack.Screen>
             <Stack.Screen
               name="BroadcastsList"
@@ -205,6 +204,7 @@ export const RootNavigator: React.FC = () => {
             </Stack.Screen>
             <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Contacts' }} />
             <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Edit Profile' }} />
+            <Stack.Screen name="DeviceLinkScanner" component={DeviceLinkScannerScreen} options={{ title: 'Scan linking code' }} />
             <Stack.Screen name="Legal" options={{ title: 'VOXA Information' }}>
               {props => <LegalScreen {...props} />}
             </Stack.Screen>
@@ -214,3 +214,7 @@ export const RootNavigator: React.FC = () => {
     </NavigationContainer>
   );
 };
+
+const tabStyles = StyleSheet.create({
+  icon: {width:54,height:29,borderRadius:15,alignItems:'center',justifyContent:'center'},
+});

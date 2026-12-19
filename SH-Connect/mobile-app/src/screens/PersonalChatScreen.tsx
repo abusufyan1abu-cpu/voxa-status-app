@@ -2,6 +2,8 @@ import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import {
   Alert,
+  AppState,
+  Image,
   FlatList,
   Modal,
   StyleSheet,
@@ -14,6 +16,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import * as Location from 'expo-location';
 import {
+  ArrowLeft,
   Check,
   CheckCheck,
   Clock,
@@ -41,6 +44,13 @@ import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ChatMessage, Conversation } from '@/types/models';
 
+type PeerInfo = {
+  online: boolean;
+  lastSeenAt: string | null;
+  profile: {avatarUrl?: string | null; phoneE164?: string | null; fullName: string} | null;
+  status: {type:'text' | 'image' | 'video'; text?: string | null; createdAt: string} | null;
+};
+
 interface Props {
   route: { params: { conversation: Conversation } };
   navigation: {
@@ -65,7 +75,8 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [presence, setPresence] = useState<{ online: boolean; lastSeenAt: string | null } | null>(null);
+  const [presence, setPresence] = useState<PeerInfo | null>(null);
+  const [peerOpen, setPeerOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [disappearingTtl, setDisappearingTtl] = useState<number | null>(
     conversation.disappearingTtlSeconds ?? null
@@ -130,7 +141,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
     setPresence(null);
     const refreshPresence = async () => {
       try {
-        const result = await apiRequest<{ online: boolean; lastSeenAt: string | null }>(
+        const result = await apiRequest<PeerInfo>(
           `/api/v1/conversations/${conversation.id}/presence`
         );
         if (live) setPresence(result);
@@ -139,8 +150,13 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     };
     void refreshPresence();
-    const timer = setInterval(() => void refreshPresence(), 15000);
-    return () => { live = false; clearInterval(timer); };
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void refreshPresence();
+    }, 10000);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void refreshPresence();
+    });
+    return () => { live = false; clearInterval(timer); subscription.remove(); };
   }, [focused, conversation.id]);
 
   const presenceText = presence?.online
@@ -151,12 +167,23 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
       })
       : null;
 
+  const photo = presence?.profile?.avatarUrl;
+  const latestStatus = presence?.status;
+  const statusText = latestStatus?.text || (latestStatus?.type === 'image' ? 'Photo status'
+    : latestStatus?.type === 'video' ? 'Video status' : '');
+
   useLayoutEffect(() => {
     const peerUserId = conversation.peerUserId;
     navigation.setOptions({
       title: conversation.title,
       headerTitle: () => (
-        <View style={styles.headerTitle}>
+        <TouchableOpacity style={{flexDirection:'row',alignItems:'center',gap:6,flexShrink:1}}
+          accessibilityLabel="View contact profile" onPress={() => setPeerOpen(true)}>
+          <View style={[styles.peerAvatar,{backgroundColor:theme.colors.surfaceSecondary}]}>
+            {photo ? <Image source={{uri:photo}} style={styles.peerAvatar}/> :
+              <Text style={{color:theme.colors.textPrimary,fontWeight:'700'}}>{conversation.title.slice(0,1).toUpperCase()}</Text>}
+          </View>
+          <View style={styles.headerTitle}>
           <Text numberOfLines={1} style={{color: theme.colors.textPrimary, fontSize: 17, fontWeight: '700'}}>
             {conversation.title}
           </Text>
@@ -165,7 +192,9 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               {presenceText}
             </Text>
           )}
-        </View>
+          {statusText ? <Text numberOfLines={1} style={{color:theme.colors.emerald,fontSize:10}}>{statusText}</Text> : null}
+          </View>
+        </TouchableOpacity>
       ),
       headerRight: () => (
         <View style={styles.headerActions}>
@@ -223,7 +252,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       ),
     });
-  }, [navigation, conversation.title, conversation.peerUserId, presenceText, theme]);
+  }, [navigation, conversation.title, conversation.peerUserId, presenceText, photo, statusText, theme]);
 
   useEffect(() => {
     loadMessages();
@@ -536,7 +565,25 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
         </TouchableOpacity>
       </View>
 
-      <Modal visible={securityModalOpen} transparent animationType="slide">
+      <Modal visible={peerOpen} animationType="slide" onRequestClose={() => setPeerOpen(false)}>
+        <View style={{flex:1,backgroundColor:theme.colors.background,padding:20,gap:14}}>
+          <TouchableOpacity accessibilityLabel="Back" onPress={() => setPeerOpen(false)} style={{minHeight:44,justifyContent:'center'}}>
+            <ArrowLeft color={theme.colors.emerald}/>
+          </TouchableOpacity>
+          {photo ? <Image source={{uri:photo}} style={{width:100,height:100,borderRadius:50}}/> : null}
+          <Text style={{color:theme.colors.textPrimary,fontSize:24,fontWeight:'700'}}>
+            {presence?.profile?.fullName || conversation.title}
+          </Text>
+          {presence?.profile?.phoneE164 ? <Text style={{color:theme.colors.textPrimary}}>{presence.profile.phoneE164}</Text> : null}
+          {presenceText ? <Text style={{color:theme.colors.textSecondary}}>{presenceText}</Text> : null}
+          {latestStatus && <View style={{gap:6}}>
+            <Text style={{color:theme.colors.textPrimary,fontWeight:'700'}}>Latest status</Text>
+            <Text style={{color:theme.colors.textPrimary}}>{statusText}</Text>
+            <Text style={{color:theme.colors.textSecondary}}>{new Date(latestStatus.createdAt).toLocaleString()}</Text>
+          </View>}
+        </View>
+      </Modal>
+      <Modal visible={securityModalOpen} transparent animationType="slide" onRequestClose={() => setSecurityModalOpen(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.colors.surface }]}>
             <Text style={[styles.modalTitle, { color: theme.colors.textPrimary }]}>
@@ -569,6 +616,7 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center' },
   headerAction: { minWidth: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  peerAvatar: {width:29,height:29,borderRadius:15,alignItems:'center',justifyContent:'center'},
   headerTitle: { flexShrink: 1, justifyContent: 'center' },
   searchBadge: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 44 },
