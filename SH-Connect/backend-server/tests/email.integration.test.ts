@@ -11,13 +11,17 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 
 test('email sign-up, sign-in, discovery, explicit contacts, chat and status privacy', async t => {
   const pg = await PGlite.create({extensions:{pgcrypto}});
-  const schema = await readFile(new URL('../../database/schema.sql',import.meta.url),'utf8');
-  await pg.exec(schema.replace(/^ALTER TABLE status_updates ADD COLUMN IF NOT EXISTS .*;$/gm,''));
-  // Reproduce an older deployment with no email OTP table.
-  await pg.exec('DROP TABLE email_verifications');
-  const migration = await readFile(new URL('../../database/migrations/002_status_audience_and_media.sql',import.meta.url),'utf8');
-  await pg.exec(migration);
-  await pg.exec(migration);
+  const schemaFile = new URL('../../database/schema.sql', import.meta.url);
+  const schema = await readFile(schemaFile, 'utf8');
+  const oldEmailTable = schema.match(/CREATE TABLE IF NOT EXISTS email_verifications \([\s\S]*?\n\);/);
+  assert.ok(oldEmailTable);
+  // Reproduce the correction path for a hosted database that only has the OTP table.
+  await pg.exec(oldEmailTable[0]);
+  const preservedSession = randomUUID();
+  await pg.query(
+    "INSERT INTO email_verifications (verification_session_id,email,otp_hmac,expires_at) VALUES ($1,$2,$3,NOW()+INTERVAL '10 minutes')",
+    [preservedSession, 'preserved@example.test', 'x'.repeat(64)]
+  );
 
   const socket = new PGLiteSocketServer({db:pg,host:'127.0.0.1',port:0});
   await socket.start();
@@ -44,6 +48,10 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const {statusRouter} = await import('../src/routes/statusRoutes.js');
   const {sha256} = await import('../src/middleware/auth.js');
   const {pool} = await import('../src/db/pool.js');
+  const {applySchema} = await import('../src/db/applySchema.js');
+  await applySchema(pool, schemaFile);
+  await applySchema(pool, schemaFile);
+  assert.equal((await pool.query('SELECT 1 FROM email_verifications WHERE verification_session_id = $1', [preservedSession])).rowCount, 1);
   const app = express();
   app.use(express.json());
   app.use('/auth',authRouter);

@@ -57,12 +57,13 @@ authRouter.post('/email-otp/verify', async (req, res) => {
     return;
   }
   try {
+    await client.query('BEGIN');
     const proof = await verifyEmailOtp(verificationSessionId, email, otpCode, client);
     if (!proof) {
+      await client.query('COMMIT');
       res.status(401).json({code: 'INVALID_EMAIL_OTP', message: 'Code incorrect, expired, or already used.'});
       return;
     }
-    await client.query('BEGIN');
     const existing = await client.query(
       `SELECT u.id, u.phone_e164 AS "phoneE164", u.username, u.email, u.email_verified AS "emailVerified",
               u.account_status, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl",
@@ -107,9 +108,11 @@ authRouter.post('/email-otp/verify', async (req, res) => {
     );
     await client.query('COMMIT');
     res.json({existingAccount:true, accessToken, refreshToken, deviceId, user:{...user, onlineStatus:'online'}});
-  } catch {
+  } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({message: 'Sign-in failed. Please request another code.'});
+    const code = (error as { code?: string }).code;
+    console.error('VOXA email OTP verification failed', { code: /^[A-Z0-9_]{3,24}$/.test(code ?? '') ? code : 'UNKNOWN' });
+    res.status(500).json({message: 'Sign-in is temporarily unavailable. Try verifying again.'});
   } finally {
     client.release();
   }

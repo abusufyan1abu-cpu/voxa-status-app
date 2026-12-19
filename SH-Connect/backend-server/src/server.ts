@@ -4,7 +4,8 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { config, isEmailConfigured } from './config/env.js';
-import { checkDatabaseHealth } from './db/pool.js';
+import { checkDatabaseHealth, pool } from './db/pool.js';
+import { applySchema } from './db/applySchema.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { authRouter } from './routes/authRoutes.js';
 import { messagingRouter } from './routes/messagingRoutes.js';
@@ -64,6 +65,17 @@ app.use('/api/admin', adminRouter);
 
 const httpServer = http.createServer(app);
 const io = createSocketServer(httpServer);
+
+if (process.env.VOXA_DATABASE_SCHEMA_FILE) {
+  try {
+    await applySchema(pool, process.env.VOXA_DATABASE_SCHEMA_FILE);
+    console.info('VOXA database schema is ready');
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    console.error('VOXA database schema setup failed', { code: /^[A-Z0-9_]{3,24}$/.test(code ?? '') ? code : 'UNKNOWN' });
+    process.exit(1);
+  }
+}
 
 initFirebasePushOnly();
 startBroadcastWorker(io);
