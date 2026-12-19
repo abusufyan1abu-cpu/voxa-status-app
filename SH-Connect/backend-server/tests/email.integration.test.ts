@@ -13,6 +13,8 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const pg = await PGlite.create({extensions:{pgcrypto}});
   const schema = await readFile(new URL('../../database/schema.sql',import.meta.url),'utf8');
   await pg.exec(schema.replace(/^ALTER TABLE status_updates ADD COLUMN IF NOT EXISTS .*;$/gm,''));
+  // Reproduce an older deployment with no email OTP table.
+  await pg.exec('DROP TABLE email_verifications');
   const migration = await readFile(new URL('../../database/migrations/002_status_audience_and_media.sql',import.meta.url),'utf8');
   await pg.exec(migration);
   await pg.exec(migration);

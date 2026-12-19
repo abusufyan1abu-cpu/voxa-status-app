@@ -26,10 +26,13 @@ authRouter.post('/email-otp/request', async (req, res) => {
     const verificationSessionId = await requestEmailOtp(parsed.data);
     res.json({sent: true, verificationSessionId, expiresInSeconds: 600});
   } catch (err) {
-    const error = err as Error & {status?: number};
+    const error = err as Error & {status?: number; code?: string};
     if ([429, 502, 503].includes(error.status ?? 0)) {
       res.status(error.status!).json({message: error.message});
     } else {
+      console.error('VOXA email OTP request failed', {
+        code: /^[A-Z0-9_]{3,24}$/.test(error.code ?? '') ? error.code : 'UNKNOWN',
+      });
       res.status(500).json({message: 'Could not request a sign-in code.'});
     }
   }

@@ -22,6 +22,25 @@ export async function requestEmailOtp(email: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const storage = await client.query<{ ready: boolean }>(
+      "SELECT to_regclass('email_verifications') IS NOT NULL AS ready"
+    );
+    if (!storage.rows[0].ready) {
+      // Older hosted databases may predate email-only sign-in.
+      await client.query('SELECT pg_advisory_xact_lock(1879829631, 1)');
+      await client.query(`CREATE TABLE IF NOT EXISTS email_verifications (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        verification_session_id UUID NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        otp_hmac CHAR(64) NOT NULL,
+        attempts SMALLINT NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ NOT NULL,
+        verified_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_email_verifications_session
+        ON email_verifications(verification_session_id)`);
+    }
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [normalized]);
     const recent = await client.query(
       `SELECT 1 FROM email_verifications WHERE email=$1 AND created_at > NOW() - INTERVAL '60 seconds'`,
@@ -63,7 +82,10 @@ export async function requestEmailOtp(email: string) {
         }),
         signal: AbortSignal.timeout(15000),
       });
-      if (!response.ok) throw new Error('Delivery failed');
+      if (!response.ok) {
+        console.warn('VOXA Mailjet declined delivery', { status: response.status });
+        throw new Error('Delivery failed');
+      }
       const result = await response.json() as { Messages?: Array<{ Status: string }> };
       if (result.Messages?.[0]?.Status !== 'success') throw new Error('Delivery failed');
     } else if (config.brevoApiKey) {
