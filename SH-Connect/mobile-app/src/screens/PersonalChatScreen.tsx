@@ -39,6 +39,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Contacts from 'expo-contacts';
 import {
   ArrowLeft,
+  AlertCircle,
   Check,
   CheckCheck,
   Clock,
@@ -92,7 +93,7 @@ function messageLabel(message: ChatMessage): string {
 }
 
 interface Props {
-  route: { params: { conversation: Conversation } };
+  route: { params: { conversation: Conversation; action?:'search' } };
   navigation: {
     navigate: {
       (screen: 'GroupInfo', params: { conversation: Conversation }): void;
@@ -108,6 +109,7 @@ interface Props {
       ): void;
     };
     setOptions: (opts: Record<string, unknown>) => void;
+    setParams?: (params:{action:undefined})=>void;
   };
 }
 
@@ -162,6 +164,17 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [groupCanSend, setGroupCanSend] = useState(conversation.type!=='group'||!conversation.onlyAdminsCanSend);
+  const [groupHeader,setGroupHeader] = useState({name:conversation.title,avatar:conversation.avatarUrl});
+  useEffect(()=>{
+    if(!focused)return;
+    if(route.params.action==='search') {setSearchOpen(true);navigation.setParams?.({action:undefined});}
+    if(conversation.type!=='group'||!conversation.groupId)return;
+    let active=true;
+    void apiRequest<{group:{name:string;avatar_url?:string|null;only_admins_can_send:boolean;role:string}}>('/api/v1/groups/'+conversation.groupId)
+      .then(({group})=>{if(active){setGroupCanSend(!group.only_admins_can_send||['admin','owner'].includes(group.role));setGroupHeader({name:group.name,avatar:group.avatar_url});}}).catch(()=>{});
+    return()=>{active=false;};
+  },[focused,conversation.type,conversation.groupId,route.params.action,navigation]);
   const [presence, setPresence] = useState<PeerInfo | null>(null);
   const [peerOpen, setPeerOpen] = useState(false);
   const [sharedOpen, setSharedOpen] = useState(false);
@@ -250,6 +263,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const refreshSafetyNumber = async () => {
+    if (conversation.type === 'group') return;
     const myIdentity = await keystore.getIdentityKeys();
     const peerSession = conversation.peerUserId
       ? await localDb.getRatchetSession(conversation.peerUserId)
@@ -310,7 +324,8 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
         })
       : null;
 
-  const photo = presence?.profile?.avatarUrl;
+  const photo = conversation.type==='group' ? groupHeader.avatar : presence?.profile?.avatarUrl;
+  const headerName = conversation.type==='group'?groupHeader.name:conversation.title;
   const latestStatus = presence?.status;
   const statusText =
     latestStatus?.text ||
@@ -323,11 +338,11 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   useLayoutEffect(() => {
     const peerUserId = conversation.peerUserId;
     navigation.setOptions({
-      title: conversation.title,
+      title: headerName,
       headerTitle: () => (
         <TouchableOpacity
           style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
-          accessibilityLabel="View contact profile"
+          accessibilityLabel={conversation.type==='group'?'View group information':'View contact profile'}
           onPress={() =>
             conversation.type === 'group'
               ? navigation.navigate('GroupInfo', { conversation })
@@ -348,7 +363,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               numberOfLines={1}
               style={{ color: theme.colors.textPrimary, fontSize: 17, fontWeight: '700' }}
             >
-              {conversation.title}
+              {headerName}
             </Text>
             {presenceText && (
               <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 11 }}>
@@ -383,15 +398,15 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               <Search size={19} color={theme.colors.textPrimary} />
             </View>
           </TouchableOpacity>
-          <TouchableOpacity
+          {conversation.type!=='group'&&<TouchableOpacity
             style={styles.headerAction}
             accessibilityLabel="Call contact"
             disabled={!peerUserId}
             onPress={() => setCallMenuOpen(true)}
           >
             <Phone size={22} color={theme.colors.textPrimary} />
-          </TouchableOpacity>
-          <TouchableOpacity
+          </TouchableOpacity>}
+          {conversation.type!=='group'&&<TouchableOpacity
             style={styles.headerAction}
             accessibilityRole="button"
             accessibilityLabel="Verify security"
@@ -401,7 +416,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
             }}
           >
             <ShieldCheck size={20} color={theme.colors.emerald} />
-          </TouchableOpacity>
+          </TouchableOpacity>}
           {!peerSaved && (
             <TouchableOpacity
               accessibilityLabel="Unknown contact options"
@@ -417,6 +432,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   }, [
     navigation,
     conversation.title,
+    headerName,
     conversation.peerUserId,
     presenceText,
     photo,
@@ -472,7 +488,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const handleSend = async () => {
-    if (!draft.trim() || !user) return;
+    if (!draft.trim() || !user || !groupCanSend) return;
 
     if (editingMsg) {
       setMessages((prev) =>
@@ -512,7 +528,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const sendSticker = async (sticker: (typeof stickerPack)[number]) => {
-    if (!user) return;
+    if (!user || !groupCanSend) return;
     const id = 'sticker_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     const message: ChatMessage = {
       id,
@@ -543,7 +559,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
     asset: { uri: string; name: string; mimeType: string; size?: number },
     viewOnce = false
   ) => {
-    if (!user || uploading) return;
+    if (!user || uploading || !groupCanSend) return;
     setUploading(true);
     setUploadRetry(asset);
     setRetryViewOnce(viewOnce);
@@ -649,7 +665,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const handleShareLocation = async (point:SharedPoint) => {
-    if(!user)return;
+    if(!user||!groupCanSend)return;
     const tempId = `tmp_${Date.now()}`;
     const locMsg: ChatMessage = {
       id: tempId,
@@ -674,6 +690,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
     : messages;
 
   const renderStatusIcon = (status: ChatMessage['status']) => {
+    if (status === 'failed') return <AlertCircle size={13} color="#FFD3D3" />;
     if (status === 'pending') return <Clock size={12} color="#CBD5E1" />;
     if (status === 'sent') return <Check size={12} color="#CBD5E1" />;
     if (status === 'delivered') return <CheckCheck size={12} color="#CBD5E1" />;
@@ -837,6 +854,17 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
                     ? ''
                     : messageLabel(item)}
               </Text>
+              {isMine && item.status==='failed' && <TouchableOpacity accessibilityLabel="Retry message" style={{minHeight:36,justifyContent:'center'}} onPress={async()=>{
+                if(!groupCanSend){Alert.alert('Message not sent','Only group administrators can send messages.');return;}
+                try{
+                  const [saved]=await localDb.getMessages(conversation.id,item.clientTempId);
+                  if(!saved){await loadMessages();return;}
+                  if(['sent','delivered','read'].includes(saved.status)){await loadMessages();return;}
+                  const retry={...saved,status:'pending' as const,ciphertextEnvelope:conversation.type==='group'?null:saved.ciphertextEnvelope};
+                  setMessages(previous=>previous.map(message=>message.clientTempId===item.clientTempId?retry:message));
+                  await socketService.sendMessage(retry,conversation.peerUserId);
+                }catch(err){Alert.alert('Retry failed',(err as Error).message);}
+              }}><Text style={{color:'#FFD3D3',fontSize:12,fontWeight:'700'}}>Not sent · Tap to retry</Text></TouchableOpacity>}
               <View style={styles.metaRow}>
                 <Text style={{ color: isMine ? '#CBD5E1' : theme.colors.textMuted, fontSize: 11 }}>
                   {new Date(item.createdAt).toLocaleTimeString([], {
@@ -880,7 +908,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
           </Text>
         </TouchableOpacity>
       )}
-      <View style={[styles.composer, { backgroundColor: theme.colors.surface }]}>
+      {!groupCanSend ? <Text style={{padding:18,textAlign:'center',color:theme.colors.textSecondary}}>Only group administrators can send messages.</Text> : <View style={[styles.composer, { backgroundColor: theme.colors.surface }]}>
         <TouchableOpacity
           accessibilityLabel="Add attachment"
           onPress={() => setAttachmentsOpen(true)}
@@ -948,8 +976,8 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
             <Send size={18} color="#fff" />
           </TouchableOpacity>
         ) : null}
-      </View>
-      {stickersOpen && (
+      </View>}
+      {stickersOpen && groupCanSend && (
         <View
           style={{
             backgroundColor: theme.colors.surface,
@@ -1156,7 +1184,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               key={contact.id}
               style={{ padding: 14, backgroundColor: theme.colors.surface, borderRadius: 14 }}
               onPress={async () => {
-                if (!user) return;
+                if (!user || !groupCanSend) return;
                 const id = 'contact_' + Date.now();
                 const message: ChatMessage = {
                   id,

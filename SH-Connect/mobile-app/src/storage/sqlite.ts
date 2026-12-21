@@ -301,8 +301,8 @@ export const localDb = {
     const db = await getDb();
     await db.runAsync(`UPDATE local_messages SET status = CASE
       WHEN status='read' THEN 'read'
-      WHEN status='delivered' AND ? IN ('sent','pending') THEN 'delivered'
-      WHEN status='sent' AND ?='pending' THEN 'sent'
+      WHEN status='delivered' AND ? IN ('sent','pending','failed') THEN 'delivered'
+      WHEN status='sent' AND ? IN ('pending','failed') THEN 'sent'
       ELSE ? END WHERE id=?`, [status,status,status,messageId]);
   },
 

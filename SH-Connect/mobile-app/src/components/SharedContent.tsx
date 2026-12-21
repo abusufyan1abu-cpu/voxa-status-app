@@ -5,7 +5,7 @@ import { useAppTheme } from '@/context/ThemeContext';
 import type { ChatMessage } from '@/types/models';
 import { ChatMedia } from './ChatMedia';
 
-export function SharedContent({ conversationId }: { conversationId: string }) {
+export function SharedContent({ conversationId, embedded = false }: { conversationId: string; embedded?:boolean }) {
   const {
     theme: { colors },
   } = useAppTheme();
@@ -43,15 +43,19 @@ export function SharedContent({ conversationId }: { conversationId: string }) {
           </Pressable>
         ))}
       </View>
-      <FlatList
+      {embedded ? <View style={{gap:12,paddingBottom:20}}>
+        {!filtered.length&&<Text style={{color:colors.textSecondary}}>No shared {tab.toLowerCase()} in this conversation.</Text>}
+        {filtered.map(item=><View key={item.clientTempId} style={{backgroundColor:colors.surface,padding:12,borderRadius:14}}>
+          {tab==='Links'?(item.body.match(/https?:\/\/[^\s<>"']+/gi)??[]).map(url=><Pressable key={url} onPress={()=>void Linking.openURL(url)}>
+            <Text style={{color:colors.emerald,paddingVertical:5}}>{url}</Text>
+          </Pressable>):<ChatMedia message={item}/>}
+          <Text style={{color:colors.textMuted,fontSize:11,marginTop:5}}>{new Date(item.createdAt).toLocaleString()}</Text>
+        </View>)}
+      </View> : <FlatList
         data={filtered}
         keyExtractor={(item) => item.clientTempId}
         contentContainerStyle={{ gap: 12, paddingBottom: 20 }}
-        ListEmptyComponent={
-          <Text style={{ color: colors.textSecondary }}>
-            No shared {tab.toLowerCase()} in this conversation.
-          </Text>
-        }
+        ListEmptyComponent={<Text style={{ color: colors.textSecondary }}>No shared {tab.toLowerCase()} in this conversation.</Text>}
         renderItem={({ item }) => (
           <View style={{ backgroundColor: colors.surface, padding: 12, borderRadius: 14 }}>
             {tab === 'Links' ? (
@@ -68,7 +72,7 @@ export function SharedContent({ conversationId }: { conversationId: string }) {
             </Text>
           </View>
         )}
-      />
+      />}
     </View>
   );
 }

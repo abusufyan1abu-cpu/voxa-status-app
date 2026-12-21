@@ -614,6 +614,7 @@ messagingRouter.post('/groups', async (req: AuthenticatedRequest, res) => {
        VALUES ($1, $2, 'owner', $2)`,
       [groupId, req.auth!.userId]
     );
+    await client.query("INSERT INTO group_events(group_id,actor_user_id,event_type) VALUES($1,$2,'group_created')",[groupId,req.auth!.userId]);
 
     if (parsed.data.memberIds.length) await client.query(
       `WITH eligible AS (
@@ -678,11 +679,13 @@ messagingRouter.post('/groups/:groupId/admins/:userId', async (req: Authenticate
     res.status(403).json({ message: 'Only group administrators can promote members.' });
     return;
   }
-  await pool.query(
+  const promoted=await pool.query(
     `INSERT INTO group_administrators (group_id, user_id, role, assigned_by)
-     VALUES ($1, $2, 'admin', $3) ON CONFLICT (group_id, user_id) DO NOTHING`,
+     SELECT $1,$2,'admin',$3 WHERE EXISTS(SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2)
+     ON CONFLICT (group_id, user_id) DO NOTHING RETURNING user_id`,
     [req.params.groupId, req.params.userId, req.auth!.userId]
   );
+  if(promoted.rowCount)await pool.query("INSERT INTO group_events(group_id,actor_user_id,target_user_id,event_type) VALUES($1,$2,$3,'admin_promoted')",[req.params.groupId,req.auth!.userId,req.params.userId]);
   res.json({ promoted: true });
 });
 
@@ -695,10 +698,11 @@ messagingRouter.delete('/groups/:groupId/admins/:userId', async (req: Authentica
     res.status(403).json({ message: 'Only group administrators can demote admins.' });
     return;
   }
-  await pool.query(
-    `DELETE FROM group_administrators WHERE group_id = $1 AND user_id = $2 AND role <> 'owner'`,
+  const demoted=await pool.query(
+    `DELETE FROM group_administrators WHERE group_id = $1 AND user_id = $2 AND role <> 'owner' RETURNING user_id`,
     [req.params.groupId, req.params.userId]
   );
+  if(demoted.rowCount)await pool.query("INSERT INTO group_events(group_id,actor_user_id,target_user_id,event_type) VALUES($1,$2,$3,'admin_removed')",[req.params.groupId,req.auth!.userId,req.params.userId]);
   res.json({ demoted: true });
 });
 
@@ -769,10 +773,11 @@ messagingRouter.post('/groups/:groupId/invite', async (req: AuthenticatedRequest
     (scope === 'except' && Boolean(isContact.rows[0]) && !isExcluded.rows[0]);
 
   if (canDirectAdd) {
-    await pool.query(
-      `INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    const added=await pool.query(
+      `INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING user_id`,
       [req.params.groupId, parsed.data.targetUserId]
     );
+    if(added.rowCount)await pool.query("INSERT INTO group_events(group_id,actor_user_id,target_user_id,event_type) VALUES($1,$2,$3,'member_added')",[req.params.groupId,req.auth!.userId,parsed.data.targetUserId]);
     res.json({ addedDirectly: true, invitationSent: false });
     return;
   }

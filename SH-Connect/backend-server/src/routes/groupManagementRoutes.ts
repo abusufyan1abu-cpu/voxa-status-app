@@ -38,6 +38,20 @@ groupManagementRouter.get('/:groupId', async (req: AuthenticatedRequest, res) =>
   }
 });
 
+groupManagementRouter.get('/:groupId/events', async (req: AuthenticatedRequest, res) => {
+  const client = await pool.connect();
+  try {
+    if (!await membership(client,req.params.groupId,req.auth!.userId)) {res.status(403).json({message:'Only group members can view member changes.'});return;}
+    const result = await client.query(`SELECT e.id,e.event_type AS type,e.created_at AS "createdAt",
+      actor.full_name AS "actorName",target.full_name AS "targetName"
+      FROM group_events e LEFT JOIN user_profiles actor ON actor.user_id=e.actor_user_id
+      LEFT JOIN user_profiles target ON target.user_id=e.target_user_id
+      WHERE e.group_id=$1 ORDER BY e.created_at DESC,e.id DESC LIMIT 200`,[req.params.groupId]);
+    res.json({events:result.rows});
+  } catch {res.status(503).json({message:'Could not load member changes. Try again.'});
+  } finally {client.release();}
+});
+
 groupManagementRouter.patch('/:groupId', async (req: AuthenticatedRequest, res) => {
   const parsed = z
     .object({

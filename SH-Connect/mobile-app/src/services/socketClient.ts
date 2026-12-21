@@ -423,10 +423,18 @@ class SocketService {
       },
       async (
         error: Error | null,
-        ack: { ok: boolean; serverId?: string; status?: ChatMessage['status'] }
+        ack: { ok: boolean; serverId?: string; status?: ChatMessage['status']; error?:string }
       ) => {
         try {
-          if (error || !ack?.ok) return;
+          if (error || !ack) return; // Keep network timeouts queued for reconnect.
+          if (!ack.ok) {
+            await localDb.updateMessageStatus(message.id, 'failed');
+            await localDb.removeFromOutbox(message.clientTempId);
+            const update = {messageId:message.id,clientTempId:message.clientTempId,status:'failed' as const};
+            this.listeners.onDeliveryUpdate?.(update);
+            this.deliverySubscribers.forEach(listener=>listener(update));
+            return;
+          }
           await localDb.saveMessage({
             ...message,
             id: ack.serverId || message.id,

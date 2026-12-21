@@ -306,7 +306,43 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   assert.equal((await call('/status',undefined,c.accessToken)).statuses.length,0);
   const groupInfo=await call('/groups/'+selected.groupId,undefined,a.accessToken);
   assert.equal(groupInfo.group.role,'owner');
+  const groupConversation=(await call('/conversations',undefined,a.accessToken)).conversations.find(item=>item.groupId===selected.groupId);
+  assert.ok(groupConversation);
+  const groupSender=await connectTestDevice(a.accessToken);
+  const groupReceiver=await connectTestDevice(b.accessToken);
+  const outsider=await connectTestDevice(c.accessToken);
+  const groupMessage={clientTempId:randomUUID(),conversationId:groupConversation.id,type:'text',
+    ciphertextEnvelope:{kind:'group',recipients:{[b.user.id]:{ciphertextB64:'Z3JvdXAgdHJhbnNwb3J0'}}}};
+  try{
+    groupSender.ws.send('4291'+JSON.stringify(['message:send',groupMessage]));
+    const [ack]=await groupSender.receive('4391');assert.equal(ack.ok,true);
+    const [event,received]=await groupReceiver.receive('42');
+    assert.equal(event,'message:new');assert.equal(received.id,ack.serverId);
+    assert.deepEqual(received.ciphertextEnvelope,groupMessage.ciphertextEnvelope.recipients[b.user.id]);
+    assert.equal(received.ciphertextEnvelope.recipients,undefined);
+    groupReceiver.ws.send('42'+JSON.stringify(['message:delivered',{messageId:received.id}]));
+    assert.equal((await groupSender.receive('42'))[1].status,'delivered');
+    groupReceiver.ws.send('42'+JSON.stringify(['message:read',{messageId:received.id}]));
+    assert.equal((await groupSender.receive('42'))[1].status,'read');
+    assert.deepEqual((await call('/conversations/'+groupConversation.id+'/messages',undefined,b.accessToken)).messages[0].ciphertextEnvelope,
+      groupMessage.ciphertextEnvelope.recipients[b.user.id]);
+    outsider.ws.send('4292'+JSON.stringify(['message:send',{...groupMessage,clientTempId:randomUUID()}]));
+    assert.equal((await outsider.receive('4392'))[0].ok,false);
+    groupSender.ws.send('4293'+JSON.stringify(['message:send',{...groupMessage,clientTempId:randomUUID(),ciphertextEnvelope:{kind:'group',recipients:{}}}]));
+    assert.equal((await groupSender.receive('4393'))[0].ok,false);
+    groupSender.ws.send('4294'+JSON.stringify(['message:send',groupMessage]));
+    assert.equal((await groupSender.receive('4394'))[0].serverId,ack.serverId);
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM messages WHERE conversation_id=$1 AND client_temp_id=$2',[groupConversation.id,groupMessage.clientTempId])).rows[0].total,1);
+    await call('/groups/'+selected.groupId,{onlyAdminsCanSend:true},a.accessToken,200,'PATCH');
+    groupReceiver.ws.send('4295'+JSON.stringify(['message:send',{...groupMessage,clientTempId:randomUUID(),ciphertextEnvelope:{kind:'group',recipients:{[a.user.id]:{ciphertextB64:'b3BhcXVl'}}}}]));
+    const [denied]=await groupReceiver.receive('4395');assert.equal(denied.ok,false);assert.match(denied.error,/administrators/);
+    const soloConversation=(await call('/conversations',undefined,a.accessToken)).conversations.find(item=>item.groupId===solo.groupId);
+    groupSender.ws.send('4296'+JSON.stringify(['message:send',{clientTempId:randomUUID(),conversationId:soloConversation.id,type:'text',ciphertextEnvelope:{kind:'group',recipients:{}}}]));
+    assert.equal((await groupSender.receive('4396'))[0].ok,true);
+  }finally{groupSender.ws.close();groupReceiver.ws.close();outsider.ws.close();}
   await call('/groups/'+selected.groupId,{name:'Updated group',onlyAdminsCanSend:true},a.accessToken,200,'PATCH');
+  assert.ok((await call('/groups/'+selected.groupId+'/events',undefined,a.accessToken)).events.some(event=>event.type==='info_updated'));
+  await call('/groups/'+selected.groupId+'/events',undefined,c.accessToken,403);
   assert.equal((await call('/groups/'+selected.groupId,undefined,b.accessToken)).group.name,'Updated group');
   await call('/groups/'+selected.groupId,{name:'Forbidden change'},b.accessToken,403,'PATCH');
   await call('/groups/'+selected.groupId+'/exit',{},a.accessToken);
@@ -347,17 +383,24 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
         ciphertextEnvelope:{ciphertextB64:Buffer.from('opaque transport fixture '+randomUUID()).toString('base64')}});
     }
     const dispatch={campaignId:randomUUID(),type:'text',messages};
+    const connectedTargets=await Promise.all(targets.map(target=>connectTestDevice(target.accessToken)));
+    try{
     await call('/broadcasts/lists/'+list.id+'/send',dispatch,owner.accessToken,202);
     await call('/broadcasts/lists/'+list.id+'/send',dispatch,owner.accessToken,202);
     const totals=await pool.query('SELECT COUNT(*)::int AS total FROM broadcast_delivery_records WHERE campaign_id=$1',[dispatch.campaignId]);
     assert.equal(totals.rows[0].total,count);
-    for(const target of targets){
+    for(const [index,target] of targets.entries()){
       const own=messages.find(message=>message.recipientUserId===target.user.id)!;
+      const [event,received]=await connectedTargets[index].receive('42');
+      assert.equal(event,'message:new');assert.equal(received.conversationId,own.conversationId);
+      assert.deepEqual(received.ciphertextEnvelope,own.ciphertextEnvelope);
+      connectedTargets[index].ws.send('42'+JSON.stringify(['message:delivered',{messageId:received.id}]));
       const history=await call('/conversations/'+own.conversationId+'/messages',undefined,target.accessToken);
       assert.equal(history.messages.filter((message:{clientTempId:string})=>message.clientTempId===own.clientTempId).length,1);
       assert.equal(history.messages.find((message:{clientTempId:string})=>message.clientTempId===own.clientTempId).body,'');
     }
     await call('/broadcasts/lists/'+list.id+'/send',{...dispatch,campaignId:randomUUID(),messages:[messages[0],messages[0]]},owner.accessToken,400);
     await call('/broadcasts/lists/'+list.id+'/send',{...dispatch,campaignId:randomUUID()},c.accessToken,404);
+    }finally{for(const target of connectedTargets)target.ws.close();}
   }
 });
