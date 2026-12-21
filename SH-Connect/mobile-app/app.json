@@ -71,7 +71,8 @@
         }
       ],
       "./plugins/withAndroidBuildCompatibility",
-      "./plugins/withVoxaCallControls"
+      "./plugins/withVoxaCallControls",
+      "./plugins/withWebViewBuildCompatibility"
     ],
     "extra": {
       "privacyPolicyUrl": "https://voxa.example.com/privacy-policy",
