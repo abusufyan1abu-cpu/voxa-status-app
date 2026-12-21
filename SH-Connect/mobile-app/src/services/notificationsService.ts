@@ -16,39 +16,36 @@ Notifications.setNotificationHandler({
 });
 
 export async function registerPushNotifications(
-  onNavigateConversation: (conversationId: string, type: string) => void
+  onOpen: (data:Record<string,unknown>) => void
 ): Promise<() => void> {
   if (!getApps().length) return () => {};
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('shc-messages', {
       name: 'VOXA Messages',
       importance: Notifications.AndroidImportance.HIGH,
+      sound:'default',
+      lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE,
     });
     await Notifications.setNotificationChannelAsync('shc-calls', {
       name: 'VOXA Calls',
       importance: Notifications.AndroidImportance.MAX,
+      sound:'default',
+      vibrationPattern:[0,500,500,500],
+      lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE,
     });
   }
 
-  const authStatus = await messaging().requestPermission();
-  const enabled =
-    authStatus === messaging.AuthorizationStatus.AUTHORIZED ||
-    authStatus === messaging.AuthorizationStatus.PROVISIONAL;
-
-  if (enabled) {
-    try {
-      const fcmToken = await messaging().getToken();
-      const deviceId = await keystore.getDeviceId();
-      if (fcmToken && deviceId) {
-        await apiRequest('/api/v1/devices/push-token', {
-          method: 'PUT',
-          body: JSON.stringify({ deviceId, fcmToken }),
-        });
-      }
-    } catch {
-      // Backend may not be configured yet during initial offline setup
-    }
+  const permission=await Notifications.requestPermissionsAsync();
+  const saveToken=async(fcmToken:string)=>{
+    const deviceId=await keystore.getDeviceId();
+    if(deviceId)await apiRequest('/api/v1/devices/push-token',{
+      method:'PUT',body:JSON.stringify({deviceId,fcmToken}),
+    });
+  };
+  if(permission.granted){
+    try{await saveToken(await messaging().getToken());}catch{}
   }
+  const unsubscribeRefresh=messaging().onTokenRefresh(token=>{void saveToken(token).catch(()=>{});});
 
   const unsubscribeOnMessage = messaging().onMessage(async (remoteMessage) => {
     await Notifications.scheduleNotificationAsync({
@@ -62,15 +59,18 @@ export async function registerPushNotifications(
   });
 
   const unsubscribeOpened = messaging().onNotificationOpenedApp((remoteMessage) => {
-    const convId = remoteMessage.data?.conversationId;
-    const type = remoteMessage.data?.type;
-    if (typeof convId === 'string') {
-      onNavigateConversation(convId, typeof type === 'string' ? type : 'message');
-    }
+    onOpen(remoteMessage.data??{});
   });
+  const localResponse=Notifications.addNotificationResponseReceivedListener(response=>{
+    onOpen(response.notification.request.content.data);
+  });
+  const initial=await messaging().getInitialNotification();
+  if(initial)onOpen(initial.data??{});
 
   return () => {
     unsubscribeOnMessage();
     unsubscribeOpened();
+    unsubscribeRefresh();
+    localResponse.remove();
   };
 }

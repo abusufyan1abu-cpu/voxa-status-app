@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { ResizeMode, Video as Player } from 'expo-av';
@@ -125,27 +126,58 @@ export const StatusTabScreen: React.FC = () => {
     : null;
   const cannotShare = !audience || publishing || (composer?.type==='text' && !caption.trim()) ||
     (audience.scope==='only_with' && !audience.ids.length);
+  const friendUpdates=statuses.filter(item=>item.userId!==user?.id)
+    .filter((item,index,items)=>items.findIndex(other=>other.userId===item.userId)===index);
+  const myLatest=statuses.find(item=>item.userId===user?.id);
+  const openStatus=(item:StatusItem)=>{
+    setToken(null);setPreview(item);
+    void apiRequest('/api/v1/status/'+item.id+'/view',{method:'POST'}).then(()=>{
+      setStatuses(previous=>previous.map(status=>status.id===item.id?{...status,viewed:true}:status));
+    }).catch(()=>{});
+  };
 
   return <View style={[styles.container,{backgroundColor:background}]}>
     <View style={styles.header}>
-      <Text style={[styles.heading,ink]}>Status</Text>
-      <Pressable onPress={()=>setMenuOpen(open=>!open)} disabled={picking} accessibilityRole="button"
-        accessibilityLabel="Add status" accessibilityState={{expanded:menuOpen}}
-        style={[styles.icon,{backgroundColor:emerald}]}><Plus size={24} color="#fff" /></Pressable>
+      <Text style={[styles.heading,ink]}>Add Status</Text>
     </View>
+    <Pressable onPress={()=>setMenuOpen(open=>!open)} disabled={picking} accessibilityRole="button"
+      accessibilityLabel="Add status" accessibilityState={{expanded:menuOpen}} style={styles.ownStatus}>
+      <View style={[styles.statusAvatar,{backgroundColor:surface,borderColor:emerald}]}>
+        {user?.avatarUrl?<Image source={{uri:user.avatarUrl}} style={styles.avatarImage}/>:
+          <Text style={{color:emerald,fontSize:22,fontWeight:'700'}}>{user?.fullName?.slice(0,1)||'V'}</Text>}
+        <View style={[styles.addBadge,{backgroundColor:emerald}]}><Plus size={15} color="#fff"/></View>
+      </View>
+      <View style={{flex:1,gap:4}}>
+        <Text style={[styles.name,ink]}>Add Status</Text>
+        <Text style={{color:textMuted}}>Your day in one photo</Text>
+      </View>
+    </Pressable>
+    {myLatest&&<View style={{flexDirection:'row',paddingHorizontal:18,alignItems:'center'}}>
+      <Pressable onPress={()=>openStatus(myLatest)} style={{flex:1,minHeight:40,justifyContent:'center'}}>
+        <Text style={{color:emerald}}>View my updates</Text>
+      </Pressable>
+      <Pressable onPress={()=>deleteStatus(myLatest.id)} accessibilityLabel="Delete my latest status"><Trash2 color={danger} size={18}/></Pressable>
+    </View>}
+    <Text style={{color:textMuted,fontSize:14,fontWeight:'600',paddingHorizontal:18,paddingTop:12}}>Recent Updates</Text>
     {menuOpen && <View style={[styles.menu,{backgroundColor:surface,borderColor:border}]}>
       <Pressable style={styles.menuItem} onPress={()=>startComposer({type:'text'})}><Type size={19} color={emerald} /><Text style={ink}>Text</Text></Pressable>
       <Pressable style={styles.menuItem} onPress={()=>chooseMedia('image')}><Camera size={19} color={emerald} /><Text style={ink}>Photo</Text></Pressable>
       <Pressable style={styles.menuItem} onPress={()=>chooseMedia('video')}><Video size={19} color={emerald}/><Text style={ink}>Video</Text></Pressable>
     </View>}
-    <FlatList data={statuses} keyExtractor={item=>item.id} contentContainerStyle={styles.feed}
+    <FlatList data={friendUpdates} keyExtractor={item=>item.id} contentContainerStyle={styles.feed}
       ListEmptyComponent={<Text style={[styles.empty,{color:textMuted}]}>{feedError || 'No status updates yet.'}</Text>}
       renderItem={({item})=><View style={[styles.card,{backgroundColor:surface,borderColor:border}]}>
-        <Pressable style={styles.item} onPress={()=>{setToken(null);setPreview(item);}}>
+        <Pressable style={{flex:1,flexDirection:'row',gap:12,alignItems:'center'}} onPress={()=>openStatus(item)}>
+          <View style={[styles.statusAvatar,{borderColor:item.viewed?textMuted:emerald,backgroundColor:surface}]}>
+            {item.authorAvatar?<Image source={{uri:item.authorAvatar}} style={styles.avatarImage}/>:
+              <Text style={{color:emerald,fontSize:20,fontWeight:'700'}}>{item.authorName.slice(0,1)}</Text>}
+          </View>
+          <View style={styles.item}>
           <Text style={[styles.name,ink]}>{item.authorName}</Text>
           <Text style={{color:textMuted}}>{new Date(item.createdAt).toLocaleString()} · {item.viewCount} views</Text>
           {item.textContent ? <Text style={ink}>{item.textContent}</Text>:null}
           {item.mediaType!=='text' && <Text style={{color:emerald}}>{item.mediaType==='image'?'View photo':'View video'}</Text>}
+          </View>
         </Pressable>
         {item.userId===user?.id && <Pressable onPress={()=>deleteStatus(item.id)} accessibilityLabel="Delete status"><Trash2 size={18} color={danger}/></Pressable>}
       </View>} />
@@ -194,7 +226,11 @@ const styles=StyleSheet.create({
   header:{minHeight:62,paddingHorizontal:16,flexDirection:'row',justifyContent:'space-between',alignItems:'center'},
   heading:{fontSize:23,fontWeight:'700'},
   icon:{width:42,height:42,borderRadius:21,alignItems:'center',justifyContent:'center'},
-  menu:{position:'absolute',top:58,right:16,zIndex:10,elevation:6,borderWidth:1,borderRadius:12,minWidth:150,padding:6},
+  menu:{position:'absolute',top:135,right:16,zIndex:10,elevation:6,borderWidth:1,borderRadius:12,minWidth:150,padding:6},
+  ownStatus:{flexDirection:'row',alignItems:'center',gap:14,paddingHorizontal:18,paddingVertical:8},
+  statusAvatar:{width:56,height:56,borderRadius:28,borderWidth:2,alignItems:'center',justifyContent:'center'},
+  avatarImage:{width:48,height:48,borderRadius:24},
+  addBadge:{position:'absolute',right:-3,bottom:-3,width:23,height:23,borderRadius:12,alignItems:'center',justifyContent:'center',borderWidth:2,borderColor:'#fff'},
   menuItem:{minHeight:46,flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:13},
   feed:{padding:14},
   empty:{marginTop:40,textAlign:'center'},

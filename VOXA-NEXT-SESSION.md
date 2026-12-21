@@ -1,0 +1,69 @@
+# VOXA continuation checkpoint
+
+The owner paused the large requirements batch to package the changes prepared so far. Their latest request is to build the APK, show its exact address and identify any required Push origin or Fetch action. Final completion of the 180 requirements has not been claimed.
+
+## Active source and build
+
+- Work from this repository and its SH-Connect Android project.
+- Current source version is 1.0.6 with Android versionCode 7.
+- The previously exported 1.0.5 APK predates this batch.
+- Standard Android builds must apply plugins/withVoxaCallControls.js. Its tracked Kotlin source is in mobile-app/native/android.
+- The package contains original VOXA artwork and six original vector stickers.
+- react-native-webview 13.12.5 matches Expo 52 and supports the new interactive location picker.
+
+## Owner decisions
+
+- Defer Firebase until the other work is reviewed.
+- Firebase setup was not confirmed. Google sign-in failed even after the owner completed two-step verification.
+- The owner explicitly approved OpenStreetMap for displaying the selected/current map area.
+- The owner explicitly selected seven days for undelivered encrypted server copies.
+- Contact numbers continue to follow the existing confirmed-contact visibility condition.
+- Build the prepared changes now. Continue the remaining requirements in the next session.
+
+## Source changes prepared
+
+- Four main tabs and secondary groups/broadcasts under Settings.
+- Contacts plus menu, contact pictures, profile editing and contact-sharing actions.
+- Persistent three-chat pin limit, day-aware timestamps and active status rings.
+- Status avatar/add controls, viewed rings and bottom media caption field.
+- Bubble inputs, per-chat wallpaper choices, local biometric chat lock and shared-content categories.
+- Camera, gallery, voice, document, contact, sticker and map sharing controls.
+- Temporary encrypted media upload/download, inline image previews and video playback.
+- Per-recipient, token-limited View Once download and local consumed-state persistence.
+- Broadcast delivery through transactional private messages without a mandatory Redis worker.
+- Broadcast retries retain stable message IDs. Larger lists are split into requests of at most 256 recipients and approximately 512 KB.
+- Real delivery/read events, durable local receipt updates and pending-inbox synchronization.
+- Stored-profile restoration and a reconnect screen protect saved sign-in during temporary outages.
+- Native Android audio routing, audio-only proximity control and an ongoing-call foreground service.
+- Expiring presence heartbeat, pending call offers and caller-specific history clearing.
+- Group information editing, administrator/member management, permissions, owner transfer on exit and deletion.
+- Group messages use separate envelopes for the existing peer sessions. Physical group delivery needs verification.
+- Server cleanup removes expired data, delivered encrypted copies after a grace period and undelivered encrypted copies after the approved seven days.
+
+## Checks and limits
+
+Local regression tests cover email/session flows, contacts, privacy, status, groups, QR linking, WebSocket transport and receipts. Broadcast cases cover 2, 5 and 10 database recipients, duplicate prevention and authorization. These are local regression tests with opaque encrypted transport fixtures.
+
+Physical Android devices have not been connected through ADB. Neither physical camera/sensor behavior nor real cross-network calling has been signed off. Render deployment and deployed-server broadcast tests must be recorded separately.
+
+The native Android call module compiled successfully before the final APK build. The final APK needs its package ID, version, signing certificate and included native libraries verified.
+
+## Remaining work
+
+- Firebase Android configuration, server service credentials, lock-screen incoming-call notification and real closed-app push tests.
+- Reliable TURN access and real network recovery tests.
+- Group audio/video calling, ongoing-call participant management and actual multi-phone testing.
+- Group invitation opening/joining and membership approval UI. The unverified invitation-link button was withheld from this release.
+- Edit, forward, reactions, starred messages, shared message pinning and Delete for Me.
+- Optional live location and a dedicated dialer.
+- Per-recipient broadcast delivery details, recovery of server-rejected recipients and large-list stress testing.
+- Broader account-isolation and privacy verification across multiple devices.
+- Finish the individual review in VOXA-REQUIREMENTS.md. Keep every item open until the required successful Android test exists.
+
+## Tool and deployment blockers
+
+The default Windows tool process and both computer-control runtimes fail with CreateProcessWithLogonW error 3. Approved scoped PowerShell commands work. Do not substitute unobserved clicks or claim a WhatsApp transfer.
+
+Git CLI currently uses the GitHub identity sufyan143abu, which lacks write permission to abusufyan1abu-cpu/voxa-status-app. Selecting the owner identity found no saved CLI credential. GitHub Desktop previously used the correct account. A source commit must be created before asking the owner to click Push origin.
+
+APK installation on the owner's physical phone cannot be claimed without a connected device or the owner's confirmation.

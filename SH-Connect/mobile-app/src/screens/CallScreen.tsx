@@ -6,6 +6,8 @@ import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
 import { socketService } from '@/services/socketClient';
 import { IceServerCredential, webrtcCallService } from '@/services/webrtcService';
+import {callAudio} from '@/services/callAudio';
+import * as Crypto from 'expo-crypto';
 
 interface Props {
   route: {
@@ -29,23 +31,30 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(callType === 'video');
   const [cameraEnabled, setCameraEnabled] = useState(callType === 'video');
+  const [frontCamera,setFrontCamera]=useState(true);
   const [durationSec, setDurationSec] = useState(0);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
 
   const [accepted, setAccepted] = useState(direction === 'outgoing');
   const [caller, setCaller] = useState(peerName);
-  const [callId] = useState(() => route.params.callId || 'call_' + Date.now());
+  const [callId] = useState(() => route.params.callId || Crypto.randomUUID());
   const finished = React.useRef(false);
   const stop = (notify: boolean) => {
     if (finished.current) return;
     finished.current = true;
     if (notify) socketService.emitCallSignal({type:'hangup', callId, targetUserId:peerUserId});
     webrtcCallService.endCall();
+    callAudio?.stop();
     setCallState('ended');
     navigation.goBack();
   };
   const handleHangup = () => stop(true);
+
+  useEffect(()=>{
+    if(direction==='incoming'&&!accepted)callAudio?.ring();
+    return ()=>callAudio?.stopRinging();
+  },[accepted,direction]);
 
   useEffect(() => {
     let mounted = true;
@@ -63,6 +72,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
       finished.current = true;
       socketService.setListeners({onCallSignal: undefined});
       webrtcCallService.endCall();
+      callAudio?.stop();
     };
   }, []);
 
@@ -122,6 +132,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
           return;
         }
         setLocalStream(stream);
+        callAudio?.start(callType === 'video');
         webrtcCallService.createPeerConnection(callId, peerUserId, ice.iceServers, remote => {
           if (finished.current) return;
           setRemoteStream(remote);
@@ -165,7 +176,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
       )}
 
       {localStream && callType === 'video' && cameraEnabled && (
-        <RTCView streamURL={localStream.toURL()} style={styles.localVideo} objectFit="cover" zOrder={1} />
+        <RTCView streamURL={localStream.toURL()} style={styles.localVideo} objectFit="cover" zOrder={1} mirror={frontCamera} />
       )}
 
       <View style={styles.overlayHeader}>
@@ -197,7 +208,11 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
           {muted ? <MicOff size={22} color="#FFFFFF" /> : <Mic size={22} color="#FFFFFF" />}
         </TouchableOpacity>
 
-        <TouchableOpacity onPress={() => setSpeaker((s) => !s)} style={styles.controlBtn}>
+        <TouchableOpacity onPress={() => {
+          const next=!speaker;
+          callAudio?.speaker(next);
+          setSpeaker(next);
+        }} style={styles.controlBtn}>
           <Volume2 size={22} color={speaker ? '#10B981' : '#FFFFFF'} />
         </TouchableOpacity>
 
@@ -214,7 +229,7 @@ export const CallScreen: React.FC<Props> = ({ route, navigation }) => {
               {cameraEnabled ? <Video size={22} color="#FFFFFF" /> : <VideoOff size={22} color="#FFFFFF" />}
             </TouchableOpacity>
 
-            <TouchableOpacity onPress={() => webrtcCallService.switchCamera()} style={styles.controlBtn}>
+            <TouchableOpacity onPress={() => {webrtcCallService.switchCamera();setFrontCamera(front=>!front);}} style={styles.controlBtn}>
               <RefreshCw size={22} color="#FFFFFF" />
             </TouchableOpacity>
           </>

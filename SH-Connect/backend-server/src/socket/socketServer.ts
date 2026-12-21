@@ -4,9 +4,12 @@ import { Server as SocketIOServer } from 'socket.io';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { sendPushNotificationToUser } from '../services/pushService.js';
+import {saveCallSignal} from '../services/callState.js';
+import {deleteOwnMessage} from '../services/messageDeletion.js';
 
 export function createSocketServer(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
+    maxHttpBufferSize:16*1024*1024,
     cors: {
       origin: config.allowedOrigins,
       credentials: true,
@@ -38,7 +41,8 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       const online = Boolean(room && [...room].some(id => io.sockets.sockets.get(id)?.data.callsAvailable !== false));
       void pool.query(
         `UPDATE user_profiles SET online_status = $2::varchar, updated_at = NOW(),
-           last_seen_at = CASE WHEN $2::varchar = 'offline' THEN NOW() ELSE last_seen_at END
+           presence_expires_at=CASE WHEN $2::varchar='online' THEN NOW()+INTERVAL '45 seconds' ELSE NOW() END,
+           last_seen_at = CASE WHEN $2::varchar='online' OR online_status='online' THEN NOW() ELSE last_seen_at END
          WHERE user_id = $1`,
         [userId, online ? 'online' : 'offline']
       ).catch((error: { code?: string }) => {
@@ -48,8 +52,11 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       });
     };
     updatePresence();
+    socket.conn.on('packet',packet=>{
+      if(packet.type==='pong')updatePresence();
+    });
     socket.on('presence:available', (available: unknown) => {
-      if (typeof available !== 'boolean' || socket.data.callsAvailable === available) return;
+      if (typeof available !== 'boolean') return;
       socket.data.callsAvailable = available;
       updatePresence();
     });
@@ -62,6 +69,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
           conversationId: string;
           type: string;
           isViewOnce?: boolean;
+          mediaId?: string;
           ciphertextEnvelope?: Record<string, unknown>;
           replyToMessageId?: string | null;
           expiresAt?: string | null;
@@ -71,7 +79,9 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
         try {
           if (
             !payload?.ciphertextEnvelope ||
-            typeof payload.ciphertextEnvelope.ciphertextB64 !== 'string'
+            (typeof payload.ciphertextEnvelope.ciphertextB64 !== 'string' &&
+              !(payload.ciphertextEnvelope.kind==='group' && payload.ciphertextEnvelope.recipients &&
+                typeof payload.ciphertextEnvelope.recipients==='object'))
           ) {
             ack?.({ ok: false, error: 'Encrypted ciphertextEnvelope required.' });
             return;
@@ -83,8 +93,9 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
             direct_pair_key: string | null;
             group_id: string | null;
             only_admins_can_send: boolean | null;
+            disappearing_ttl_seconds:number|null;
           }>(
-            `SELECT c.type, c.direct_pair_key, c.group_id, g.only_admins_can_send
+            `SELECT c.type, c.direct_pair_key, c.group_id, g.only_admins_can_send,c.disappearing_ttl_seconds
              FROM conversations c
              LEFT JOIN groups g ON g.id = c.group_id
              WHERE c.id = $1`,
@@ -98,6 +109,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
 
           let recipientIds: string[] = [];
           if (c.type === 'direct' && c.direct_pair_key) {
+            if(payload.ciphertextEnvelope.kind==='group'){ack?.({ok:false,error:'Invalid direct message envelope.'});return;}
             const participants = c.direct_pair_key.split(':');
             if (!participants.includes(userId)) {
               ack?.({ ok: false, error: 'Forbidden conversation.' });
@@ -139,16 +151,33 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
               [c.group_id, userId]
             );
             recipientIds = gm.rows.map((r) => r.user_id);
+            const envelopes=payload.ciphertextEnvelope.recipients as Record<string,{ciphertextB64?:unknown}>|undefined;
+            if(payload.ciphertextEnvelope.kind!=='group'||!envelopes||
+              recipientIds.some(id=>typeof envelopes[id]?.ciphertextB64!=='string')){
+              ack?.({ok:false,error:'Update the group member envelopes before sending.'});
+              return;
+            }
           }
 
           const isViewOnce = Boolean(
             payload.isViewOnce && ['image', 'video', 'voice'].includes(payload.type)
           );
+          const requestedExpiry=payload.expiresAt?Date.parse(payload.expiresAt):Infinity;
+          if(Number.isNaN(requestedExpiry)){ack?.({ok:false,error:'Invalid message expiry.'});return;}
+          const policyExpiry=c.disappearing_ttl_seconds?Date.now()+c.disappearing_ttl_seconds*1000:Infinity;
+          const expiry=Math.min(requestedExpiry,policyExpiry);
+          const expiresAt=Number.isFinite(expiry)?new Date(expiry).toISOString():null;
+          if(payload.mediaId){
+            const media=await pool.query(`SELECT id FROM encrypted_media WHERE id=$1 AND owner_user_id=$2
+              AND conversation_id=$3 AND expires_at>NOW()`,[payload.mediaId,userId,payload.conversationId]);
+            if(!media.rowCount){ack?.({ok:false,error:'Upload the media file before sending.'});return;}
+          }
 
           const msgRes = await pool.query<{ id: string; created_at: Date }>(
             `INSERT INTO messages (client_temp_id, conversation_id, sender_id, message_type, is_view_once, ciphertext_envelope, reply_to_message_id, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-             ON CONFLICT (sender_id, client_temp_id) DO UPDATE SET ciphertext_envelope = excluded.ciphertext_envelope
+             ON CONFLICT (sender_id, client_temp_id) DO UPDATE SET client_temp_id = messages.client_temp_id
+             WHERE messages.conversation_id=excluded.conversation_id
              RETURNING id, created_at`,
             [
               payload.clientTempId,
@@ -158,11 +187,16 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
               isViewOnce,
               JSON.stringify(payload.ciphertextEnvelope),
               payload.replyToMessageId ?? null,
-              payload.expiresAt ?? null,
+              expiresAt,
             ]
           );
 
           const serverId = msgRes.rows[0].id;
+          if(payload.mediaId){
+            await pool.query(`UPDATE encrypted_media SET message_id=$2,view_once=view_once OR $3
+              WHERE id=$1 AND (message_id IS NULL OR message_id=$2)`,[payload.mediaId,serverId,isViewOnce]);
+            await pool.query('UPDATE messages SET media_id=$2 WHERE id=$1',[serverId,payload.mediaId]);
+          }
           ack?.({ ok: true, serverId, status: 'sent' });
 
           for (const rid of recipientIds) {
@@ -179,8 +213,10 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
               type: payload.type,
               isViewOnce,
               body: '',
-              ciphertextEnvelope: payload.ciphertextEnvelope,
-              expiresAt: payload.expiresAt ?? null,
+              ciphertextEnvelope:c.type==='group'
+                ?(payload.ciphertextEnvelope.recipients as Record<string,unknown>)[rid]
+                :payload.ciphertextEnvelope,
+              expiresAt,
               status: 'sent',
               isEdited: false,
               deletedForEveryone: false,
@@ -198,46 +234,51 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       }
     );
 
-    socket.on(
-      'message:delete-everyone',
-      async ({ messageId, recipientIds }: { messageId: string; recipientIds?: string[] }) => {
-        const resDel = await pool.query<{ conversation_id: string }>(
-          `UPDATE messages
-           SET deleted_for_everyone = TRUE, ciphertext_envelope = '{"deletedForEveryone":true}'::jsonb
-           WHERE id = $1 AND sender_id = $2
-           RETURNING conversation_id`,
-          [messageId, userId]
-        );
-        if (resDel.rows[0] && Array.isArray(recipientIds)) {
-          for (const rid of recipientIds) {
-            io.to(`user:${rid}`).emit('message:deleted', {
-              messageId,
-              conversationId: resDel.rows[0].conversation_id,
-            });
-          }
-        }
-      }
-    );
-
-    socket.on('message:delivered', async ({ messageId }: { messageId: string }) => {
-      await pool.query(
-        `UPDATE message_delivery_receipts SET status = 'delivered', delivered_at = NOW(), updated_at = NOW()
-         WHERE message_id = $1 AND recipient_user_id = $2`,
-        [messageId, userId]
-      );
+    socket.on('message:delete-everyone',({messageId}:{messageId:string})=>{
+      void deleteOwnMessage(io,userId,messageId).catch(()=>{});
     });
 
-    socket.on('message:read', async ({ messageId }: { messageId: string }) => {
+    async function reportReceipt(messageId: string, status: 'delivered' | 'read') {
+      if (!/^[0-9a-f-]{36}$/i.test(messageId)) return;
+      let visibleStatus=status;
+      if (status === 'read') {
       const rr = await pool.query<{ read_receipts_enabled: boolean }>(
         `SELECT COALESCE(read_receipts_enabled, TRUE) AS read_receipts_enabled FROM user_privacy_settings WHERE user_id = $1`,
         [userId]
       );
-      if (rr.rows[0] && !rr.rows[0].read_receipts_enabled) return;
-      await pool.query(
-        `UPDATE message_delivery_receipts SET status = 'read', read_at = NOW(), updated_at = NOW()
-         WHERE message_id = $1 AND recipient_user_id = $2`,
-        [messageId, userId]
+      if (rr.rows[0] && !rr.rows[0].read_receipts_enabled) visibleStatus='delivered';
+      }
+      const changed = await pool.query(
+        `UPDATE message_delivery_receipts SET
+           status=CASE WHEN status='read' THEN 'read' ELSE $3 END,
+           delivered_at=COALESCE(delivered_at,NOW()),
+           read_at=CASE WHEN $4='read' THEN COALESCE(read_at,NOW()) ELSE read_at END,
+           updated_at=NOW()
+         WHERE message_id=$1 AND recipient_user_id=$2 RETURNING message_id`,
+        [messageId,userId,visibleStatus,status]
       );
+      if (!changed.rowCount) return;
+      const result = await pool.query(
+        `SELECT m.sender_id,m.client_temp_id,
+          CASE WHEN BOOL_AND(r.status='read') THEN 'read'
+            WHEN BOOL_AND(r.status IN ('delivered','read')) THEN 'delivered' ELSE 'sent' END AS status
+         FROM messages m JOIN message_delivery_receipts r ON r.message_id=m.id
+         WHERE m.id=$1 GROUP BY m.sender_id,m.client_temp_id`,[messageId]
+      );
+      const receipt = result.rows[0];
+      if (!receipt) return;
+      io.to('user:'+receipt.sender_id).emit('message:status',{
+        messageId,clientTempId:receipt.client_temp_id,status:receipt.status,
+      });
+      await pool.query(`UPDATE broadcast_delivery_records SET status=$3,updated_at=NOW()
+        WHERE message_id=$1 AND recipient_user_id=$2 AND status<>'read'`,[messageId,userId,visibleStatus]);
+    }
+
+    socket.on('message:delivered', ({messageId}: {messageId:string}) => {
+      void reportReceipt(messageId,'delivered').catch(() => {});
+    });
+    socket.on('message:read', ({messageId}: {messageId:string}) => {
+      void reportReceipt(messageId,'read').catch(() => {});
     });
 
     socket.on('call:signal', async (
@@ -279,13 +320,19 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       const room = `user:${signal.targetUserId}`;
       let destination: string | string[] = room;
       if (signal.type === 'offer') {
+        await saveCallSignal(userId,signal.targetUserId,signal);
         destination = (await io.in(room).fetchSockets())
           .filter(device => device.data.callsAvailable !== false)
           .map(device => device.id);
         if (!destination.length) {
-          ack?.({ ok: false, error: 'The other phone is offline or VOXA is closed. Ask the person to open VOXA before calling.' });
+          const notified=await sendPushNotificationToUser(signal.targetUserId,'Incoming VOXA call','Tap to open your call',{
+            type:'call',callId:String(signal.callId),fromUserId:userId,
+          }).catch(()=>false);
+          ack?.({ ok:notified, ...(!notified?{error:'The other phone cannot receive background calls yet. Notifications must be configured on both phones.'}:{}) });
           return;
         }
+      } else {
+        await saveCallSignal(userId,signal.targetUserId,signal);
       }
       io.to(destination).emit('call:signal', {
         ...signal,

@@ -98,6 +98,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
               THEN '/api/v1/status/' || s.id || '/media' ELSE s.media_url END AS "mediaUrl",
             s.background_color AS "backgroundColor", s.created_at AS "createdAt",
             s.expires_at AS "expiresAt",
+            EXISTS(SELECT 1 FROM status_viewers seen WHERE seen.status_id=s.id AND seen.viewer_user_id=$1) AS viewed,
             (SELECT COUNT(*)::int FROM status_viewers sv WHERE sv.status_id = s.id) AS "viewCount"
      FROM status_updates s
      JOIN user_profiles p ON p.user_id = s.user_id
@@ -185,5 +186,14 @@ statusRouter.delete('/status/:id', async (req: AuthenticatedRequest, res) => {
     req.auth!.userId,
   ]);
   res.json({ deleted: true });
+});
+
+statusRouter.post('/status/:id/view',async(req:AuthenticatedRequest,res)=>{
+  const id=z.string().uuid().safeParse(req.params.id);
+  if(!id.success){res.sendStatus(404);return;}
+  const result=await pool.query(`INSERT INTO status_viewers(status_id,viewer_user_id)
+    SELECT s.id,$1 FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id=s.user_id
+    WHERE s.id=$2 AND ${statusVisible} ON CONFLICT DO NOTHING RETURNING status_id`,[req.auth!.userId,id.data]);
+  res.json({recorded:Boolean(result.rowCount)});
 });
 

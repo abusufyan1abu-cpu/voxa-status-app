@@ -15,6 +15,16 @@ export class ApiError extends Error {
   }
 }
 
+async function timedFetch(url:string,options:RequestInit={}):Promise<Response>{
+  const controller=new AbortController();
+  const abort=()=>controller.abort();
+  if(options.signal?.aborted)controller.abort();
+  options.signal?.addEventListener('abort',abort);
+  const timer=setTimeout(abort,options.body instanceof FormData?120000:20000);
+  try{return await fetch(url,{...options,signal:controller.signal});}
+  finally{clearTimeout(timer);options.signal?.removeEventListener('abort',abort);}
+}
+
 export function normalizePhoneE164(rawPhone: string, countryCode: CountryCode): string | null {
   const parsed = parsePhoneNumberFromString(rawPhone.trim(), countryCode);
   if (!parsed || !parsed.isValid()) {
@@ -37,7 +47,7 @@ async function requestNewAccessToken(): Promise<string | null> {
     return null;
   }
 
-  const res = await fetch(`${envConfig.apiBaseUrl}/api/v1/auth/refresh`, {
+  const res = await timedFetch(`${envConfig.apiBaseUrl}/api/v1/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refreshToken, deviceId }),
@@ -86,7 +96,7 @@ export async function apiRequest<T>(
     }
   }
 
-  let response = await fetch(`${envConfig.apiBaseUrl}${path}`, {
+  let response = await timedFetch(`${envConfig.apiBaseUrl}${path}`, {
     ...options,
     headers,
   });
@@ -95,7 +105,7 @@ export async function apiRequest<T>(
     const nextToken = await refreshAccessToken();
     if (nextToken) {
       headers.Authorization = `Bearer ${nextToken}`;
-      response = await fetch(`${envConfig.apiBaseUrl}${path}`, {
+      response = await timedFetch(`${envConfig.apiBaseUrl}${path}`, {
         ...options,
         headers,
       });
@@ -213,7 +223,7 @@ export const voxaSecurityApi = {
   },
 
   openViewOnceMessage(messageId: string) {
-    return apiRequest<{ opened: boolean }>(`/api/v1/messages/${messageId}/view-once-open`, {
+    return apiRequest<{ opened: boolean;downloadToken:string }>(`/api/v1/messages/${messageId}/view-once-open`, {
       method: 'POST',
     });
   },

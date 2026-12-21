@@ -61,6 +61,7 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   app.use(settingsRouter,statusRouter,messagingRouter);
   const server = app.listen(0,'127.0.0.1');
   const io = createSocketServer(server);
+  app.set('io',io);
   await once(server,'listening');
   t.after(async () => {await io.close(); await pool.end(); await socket.stop(); await pg.close();});
   const base = 'http://127.0.0.1:'+(server.address() as AddressInfo).port;
@@ -204,8 +205,44 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
     assert.equal(event, 'message:new');
     assert.equal(delivered.id, ack.serverId);
     assert.deepEqual(delivered.ciphertextEnvelope, envelope);
+    receiver.ws.send('42'+JSON.stringify(['message:delivered',{messageId:delivered.id}]));
+    const [receiptEvent,receipt]=await sender.receive('42');
+    assert.equal(receiptEvent,'message:status');
+    assert.equal(receipt.status,'delivered');
+    receiver.ws.send('42'+JSON.stringify(['message:read',{messageId:delivered.id}]));
+    assert.equal((await sender.receive('42'))[1].status,'read');
     const history = await call('/conversations/' + open.conversation.id + '/messages',undefined,b.accessToken);
     assert.equal(history.messages[0].id, delivered.id);
+    const bytes=Buffer.from('opaque encrypted attachment transport fixture');
+    const form=new FormData();
+    form.set('conversationId',open.conversation.id);
+    form.set('file',new Blob([bytes],{type:'application/octet-stream'}),'encrypted.bin');
+    const uploaded=await fetch(base+'/media/upload',{method:'POST',headers:{Authorization:'Bearer '+a.accessToken},body:form});
+    assert.equal(uploaded.status,201);
+    const asset=await uploaded.json();
+    const mediaPath=asset.remoteUrl.replace(/^\/api\/v1/,'');
+    assert.equal((await fetch(base+mediaPath,{headers:{Authorization:'Bearer '+c.accessToken}})).status,404);
+    const once={clientTempId:randomUUID(),conversationId:open.conversation.id,type:'image',
+      isViewOnce:true,mediaId:asset.storageKey,ciphertextEnvelope:envelope};
+    sender.ws.send('424'+JSON.stringify(['message:send',once]));
+    const [onceAck]=await sender.receive('434');
+    assert.equal(onceAck.ok,true);
+    const [,onceMessage]=await receiver.receive('42');
+    assert.equal(onceMessage.isViewOnce,true);
+    assert.equal((await fetch(base+mediaPath,{headers:{Authorization:'Bearer '+b.accessToken}})).status,403);
+    const claims=await Promise.all([1,2].map(()=>fetch(base+'/messages/'+onceAck.serverId+'/view-once-open',{
+      method:'POST',headers:{Authorization:'Bearer '+b.accessToken},
+    })));
+    assert.deepEqual(claims.map(response=>response.status).sort(),[200,410]);
+    const granted=await claims.find(response=>response.status===200)!.json();
+    const download=await fetch(base+mediaPath,{headers:{
+      Authorization:'Bearer '+b.accessToken,'X-VOXA-View-Token':granted.downloadToken,
+    }});
+    assert.equal(download.status,200);
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()),bytes);
+    assert.equal((await fetch(base+mediaPath,{headers:{
+      Authorization:'Bearer '+b.accessToken,'X-VOXA-View-Token':granted.downloadToken,
+    }})).status,410);
     const offer = {type:'offer',targetUserId:b.user.id,callId:randomUUID(),sdp:{type:'offer',sdp:'test-sdp'}};
     sender.ws.send('422' + JSON.stringify(['call:signal',offer]));
     assert.equal((await sender.receive('432'))[0].ok,true);
@@ -234,6 +271,14 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   assert.equal((await call(presencePath,undefined,c.accessToken)).status,null);
   assert.equal((await call('/status',undefined,b.accessToken)).statuses.length,1);
   assert.equal((await call('/status',undefined,c.accessToken)).statuses.length,0);
+  const groupInfo=await call('/groups/'+selected.groupId,undefined,a.accessToken);
+  assert.equal(groupInfo.group.role,'owner');
+  await call('/groups/'+selected.groupId,{name:'Updated group',onlyAdminsCanSend:true},a.accessToken,200,'PATCH');
+  assert.equal((await call('/groups/'+selected.groupId,undefined,b.accessToken)).group.name,'Updated group');
+  await call('/groups/'+selected.groupId,{name:'Forbidden change'},b.accessToken,403,'PATCH');
+  await call('/groups/'+selected.groupId+'/exit',{},a.accessToken);
+  assert.equal((await call('/groups/'+selected.groupId,undefined,b.accessToken)).group.role,'owner');
+  await call('/groups/'+selected.groupId,{confirmDelete:true},b.accessToken,200,'DELETE');
   await call('/contacts/confirmed',{...confirm,saved:false},a.accessToken);
   assert.equal((await contacts()).length,0);
   await pool.query('INSERT INTO blocked_users(blocker_user_id,blocked_user_id) VALUES($1,$2)', [b.user.id,a.user.id]);
@@ -251,4 +296,35 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const retry={email:limited,verificationSessionId:challenge.verificationSessionId};
   for (let i=0;i<5;i++) await call('/auth/email-otp/verify',{...retry,otpCode:'000000'},undefined,401);
   await call('/auth/email-otp/verify',{...retry,otpCode:sent.get(limited)},undefined,401);
+
+  const owner=await register('broadcast_owner','+12025550199');
+  const recipients=[];
+  for(let index=0;index<10;index++){
+    recipients.push(await register('broadcast_recipient_'+index,'+120255501'+String(20+index)));
+  }
+  // These are local transport/database regression cases. Deployed-server and Android delivery remain separate checks.
+  for(const count of [2,5,10]){
+    const targets=recipients.slice(0,count);
+    const list=await call('/broadcasts/lists',{name:'Broadcast '+count,recipientUserIds:[...targets.map(peer=>peer.user.id),targets[0].user.id]},owner.accessToken,201);
+    assert.equal(list.recipientCount,count);
+    const messages=[];
+    for(const target of targets){
+      const direct=await call('/conversations/direct',{peerUserId:target.user.id},owner.accessToken);
+      messages.push({recipientUserId:target.user.id,conversationId:direct.conversation.id,clientTempId:randomUUID(),
+        ciphertextEnvelope:{ciphertextB64:Buffer.from('opaque transport fixture '+randomUUID()).toString('base64')}});
+    }
+    const dispatch={campaignId:randomUUID(),type:'text',messages};
+    await call('/broadcasts/lists/'+list.id+'/send',dispatch,owner.accessToken,202);
+    await call('/broadcasts/lists/'+list.id+'/send',dispatch,owner.accessToken,202);
+    const totals=await pool.query('SELECT COUNT(*)::int AS total FROM broadcast_delivery_records WHERE campaign_id=$1',[dispatch.campaignId]);
+    assert.equal(totals.rows[0].total,count);
+    for(const target of targets){
+      const own=messages.find(message=>message.recipientUserId===target.user.id)!;
+      const history=await call('/conversations/'+own.conversationId+'/messages',undefined,target.accessToken);
+      assert.equal(history.messages.filter((message:{clientTempId:string})=>message.clientTempId===own.clientTempId).length,1);
+      assert.equal(history.messages.find((message:{clientTempId:string})=>message.clientTempId===own.clientTempId).body,'');
+    }
+    await call('/broadcasts/lists/'+list.id+'/send',{...dispatch,campaignId:randomUUID(),messages:[messages[0],messages[0]]},owner.accessToken,400);
+    await call('/broadcasts/lists/'+list.id+'/send',{...dispatch,campaignId:randomUUID()},c.accessToken,404);
+  }
 });

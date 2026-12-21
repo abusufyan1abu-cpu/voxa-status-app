@@ -11,9 +11,9 @@ import { authRouter } from './routes/authRoutes.js';
 import { messagingRouter } from './routes/messagingRoutes.js';
 import { settingsRouter } from './routes/settingsRoutes.js';
 import { statusRouter } from './routes/statusRoutes.js';
-import { startBroadcastWorker } from './services/broadcastQueue.js';
-import { initFirebasePushOnly } from './services/pushService.js';
+import { initFirebasePushOnly,isPushConfigured } from './services/pushService.js';
 import { createSocketServer } from './socket/socketServer.js';
+import {startRetention} from './services/retentionService.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -42,6 +42,7 @@ app.get('/health', async (_req, res) => {
     status: dbOk ? 'ok' : 'degraded',
     authentication: 'email-only',
     emailConfigured: isEmailConfigured(),
+    pushConfigured: isPushConfigured(),
   });
 });
 
@@ -65,6 +66,7 @@ app.use('/api/admin', adminRouter);
 
 const httpServer = http.createServer(app);
 const io = createSocketServer(httpServer);
+app.set('io', io);
 
 if (process.env.VOXA_DATABASE_SCHEMA_FILE) {
   try {
@@ -78,7 +80,7 @@ if (process.env.VOXA_DATABASE_SCHEMA_FILE) {
 }
 
 initFirebasePushOnly();
-startBroadcastWorker(io);
+startRetention();
 
 httpServer.listen(config.port, () => {
   console.log(`VOXA backend listening on port ${config.port}`);

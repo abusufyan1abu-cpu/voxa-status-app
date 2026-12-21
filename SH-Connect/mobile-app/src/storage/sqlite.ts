@@ -51,6 +51,8 @@ export async function initializeLocalDatabase(): Promise<void> {
       status TEXT NOT NULL,
       is_edited INTEGER NOT NULL DEFAULT 0,
       deleted_for_everyone INTEGER NOT NULL DEFAULT 0,
+      is_view_once INTEGER NOT NULL DEFAULT 0,
+      view_once_opened_at TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -91,6 +93,9 @@ export async function initializeLocalDatabase(): Promise<void> {
       PRIMARY KEY (group_id, sender_user_id)
     );
   `);
+  const columns=await db.getAllAsync<{name:string}>('PRAGMA table_info(local_messages)');
+  if(!columns.some(column=>column.name==='is_view_once'))await db.execAsync('ALTER TABLE local_messages ADD COLUMN is_view_once INTEGER NOT NULL DEFAULT 0');
+  if(!columns.some(column=>column.name==='view_once_opened_at'))await db.execAsync('ALTER TABLE local_messages ADD COLUMN view_once_opened_at TEXT');
 }
 
 export const localDb = {
@@ -113,7 +118,6 @@ export const localDb = {
             last_message_preview = excluded.last_message_preview,
             last_message_at = excluded.last_message_at,
             unread_count = excluded.unread_count,
-            is_pinned = excluded.is_pinned,
             is_archived = excluded.is_archived,
             is_muted = excluded.is_muted,
             only_admins_can_send = excluded.only_admins_can_send,
@@ -199,15 +203,25 @@ export const localDb = {
         id, client_temp_id, conversation_id, sender_id, sender_name,
         type, body, ciphertext_envelope_json, attachment_json,
         reply_to_message_id, forwarded_from_id, expires_at,
-        status, is_edited, deleted_for_everyone, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        status, is_edited, deleted_for_everyone, created_at,is_view_once,view_once_opened_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)
       ON CONFLICT(client_temp_id) DO UPDATE SET
         id = excluded.id,
-        status = excluded.status,
-        body = excluded.body,
-        ciphertext_envelope_json = excluded.ciphertext_envelope_json,
+        status = CASE
+          WHEN local_messages.status = 'read' THEN 'read'
+          WHEN local_messages.status = 'delivered' AND excluded.status IN ('pending','sent') THEN 'delivered'
+          WHEN local_messages.status = 'sent' AND excluded.status = 'pending' THEN 'sent'
+          ELSE excluded.status END,
+        body = CASE WHEN local_messages.deleted_for_everyone=1 OR excluded.deleted_for_everyone=1
+          THEN 'This message was deleted' ELSE excluded.body END,
+        attachment_json = CASE WHEN local_messages.deleted_for_everyone=1 OR excluded.deleted_for_everyone=1
+          THEN NULL ELSE excluded.attachment_json END,
+        is_view_once=MAX(local_messages.is_view_once,excluded.is_view_once),
+        view_once_opened_at=COALESCE(local_messages.view_once_opened_at,excluded.view_once_opened_at),
+        ciphertext_envelope_json = CASE WHEN local_messages.deleted_for_everyone=1 OR excluded.deleted_for_everyone=1
+          THEN NULL ELSE excluded.ciphertext_envelope_json END,
         is_edited = excluded.is_edited,
-        deleted_for_everyone = excluded.deleted_for_everyone`,
+        deleted_for_everyone = MAX(local_messages.deleted_for_everyone,excluded.deleted_for_everyone)`,
       [
         msg.id,
         msg.clientTempId,
@@ -225,6 +239,8 @@ export const localDb = {
         msg.isEdited ? 1 : 0,
         msg.deletedForEveryone ? 1 : 0,
         msg.createdAt,
+        msg.isViewOnce?1:0,
+        msg.viewOnceOpenedAt??null,
       ]
     );
   },
@@ -259,8 +275,45 @@ export const localDb = {
       status: r.status as ChatMessage['status'],
       isEdited: Boolean(r.is_edited),
       deletedForEveryone: Boolean(r.deleted_for_everyone),
+      isViewOnce:Boolean(r.is_view_once),
+      viewOnceOpenedAt:r.view_once_opened_at?String(r.view_once_opened_at):null,
       createdAt: String(r.created_at),
     }));
+  },
+
+  async markViewOnceOpened(messageId:string):Promise<void>{
+    const db=await getDb();
+    await db.runAsync(`UPDATE local_messages SET is_view_once=1,view_once_opened_at=?,
+      body='Opened (View Once)',attachment_json=NULL,ciphertext_envelope_json=NULL WHERE id=?`,[new Date().toISOString(),messageId]);
+  },
+
+  async markMessageDeleted(messageId:string):Promise<ChatMessage|null>{
+    const db=await getDb();
+    const row=await db.getFirstAsync<{conversation_id:string;client_temp_id:string}>(
+      'SELECT conversation_id,client_temp_id FROM local_messages WHERE id=?',[messageId]);
+    if(!row)return null;
+    await db.runAsync(`UPDATE local_messages SET deleted_for_everyone=1,body='This message was deleted',
+      attachment_json=NULL,ciphertext_envelope_json=NULL WHERE id=?`,[messageId]);
+    return (await this.getMessages(row.conversation_id,row.client_temp_id))[0]??null;
+  },
+
+  async updateMessageStatus(messageId: string, status: ChatMessage['status']): Promise<void> {
+    const db = await getDb();
+    await db.runAsync(`UPDATE local_messages SET status = CASE
+      WHEN status='read' THEN 'read'
+      WHEN status='delivered' AND ? IN ('sent','pending') THEN 'delivered'
+      WHEN status='sent' AND ?='pending' THEN 'sent'
+      ELSE ? END WHERE id=?`, [status,status,status,messageId]);
+  },
+
+  async togglePin(conversationId: string): Promise<void> {
+    const db = await getDb();
+    await db.withExclusiveTransactionAsync(async transaction => {
+      const current = await transaction.getFirstAsync<{is_pinned:number}>('SELECT is_pinned FROM local_conversations WHERE id=?',[conversationId]);
+      const count = await transaction.getFirstAsync<{total:number}>('SELECT COUNT(*) AS total FROM local_conversations WHERE is_pinned=1');
+      if (!current?.is_pinned && Number(count?.total) >= 3) throw new Error('You can pin up to 3 chats.');
+      await transaction.runAsync('UPDATE local_conversations SET is_pinned=? WHERE id=?',[current?.is_pinned ? 0 : 1,conversationId]);
+    });
   },
 
   async getRatchetSession(peerUserId: string): Promise<RatchetSessionState | null> {

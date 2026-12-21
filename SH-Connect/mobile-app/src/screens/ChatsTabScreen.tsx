@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import {
   FlatList,
+  Alert,
+  Image,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { Pin, Plus, Search, WifiOff } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
@@ -35,7 +37,9 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
       const remote = await apiRequest<{ conversations: Conversation[] }>('/api/v1/conversations');
       await localDb.upsertConversations(remote.conversations);
       const updated = await localDb.getConversations();
-      setConversations(updated.filter((c) => c.type === 'direct'));
+      setConversations(updated.filter((c) => c.type === 'direct').map(conversation=>({
+        ...conversation,hasStatus:remote.conversations.find(c=>c.id===conversation.id)?.hasStatus,
+      })));
     } catch {
       // Offline mode continues using SQLite cache
     }
@@ -51,12 +55,26 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
   }), []);
 
   useEffect(() => {
-    if (focused) return socketService.subscribeToMessages(() => { void loadConversations(); });
+    if(!focused)return;
+    let timer:ReturnType<typeof setTimeout>;
+    const stop=socketService.subscribeToMessages(()=>{
+      clearTimeout(timer);
+      timer=setTimeout(()=>void loadConversations(),250);
+    });
+    return ()=>{clearTimeout(timer);stop();};
   }, [focused]);
 
   const filtered = conversations
     .filter((c) => c.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
     .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+
+  const messageDate = (value:string) => {
+    const date=new Date(value);
+    const today=new Date();
+    if (date.toDateString()===today.toDateString()) return date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+    today.setDate(today.getDate()-1);
+    return date.toDateString()===today.toDateString()?'Yesterday':date.toLocaleDateString();
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
@@ -107,6 +125,12 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
         }
         renderItem={({ item }) => (
           <TouchableOpacity
+            onLongPress={()=>Alert.alert(item.title,undefined,[
+              {text:item.isPinned?'Unpin chat':'Pin chat',onPress:async()=>{
+                try {await localDb.togglePin(item.id); await loadConversations();}
+                catch(err){Alert.alert('Pinned chats',(err as Error).message);}
+              }},{text:'Cancel',style:'cancel'},
+            ])}
             onPress={() =>
               navigation.navigate('PersonalChat', {
                 conversation: item,
@@ -114,8 +138,10 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
             }
             style={styles.row}
           >
-            <View style={[styles.avatar, { backgroundColor: theme.colors.navy }]}>
-              <Text style={styles.avatarInitial}>{item.title.slice(0, 1).toUpperCase()}</Text>
+            <View style={[styles.avatar, { backgroundColor: theme.colors.navy,
+              borderColor:item.hasStatus?theme.colors.emerald:undefined,borderWidth:item.hasStatus?3:0 }]}>
+              {item.avatarUrl ? <Image source={{uri:item.avatarUrl}} style={{width:48,height:48,borderRadius:24}}/> :
+                <Text style={styles.avatarInitial}>{item.title.slice(0, 1).toUpperCase()}</Text>}
             </View>
             <View style={styles.rowBody}>
               <View style={styles.rowHeader}>
@@ -124,7 +150,7 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
                 </Text>
                 {item.lastMessageAt && (
                   <Text style={[styles.timestamp, { color: theme.colors.textMuted }]}>
-                    {new Date(item.lastMessageAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {messageDate(item.lastMessageAt)}
                   </Text>
                 )}
               </View>

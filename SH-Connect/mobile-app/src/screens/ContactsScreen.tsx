@@ -2,14 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
+  Image,
   Share,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { RefreshCw, Search, UserPlus } from 'lucide-react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
+import { Plus, RefreshCw, Search, UserPlus } from 'lucide-react-native';
+import * as Contacts from 'expo-contacts';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -31,6 +33,7 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
   const [unregistered, setUnregistered] = useState<SyncedContact[]>([]);
   const [permissionGranted, setPermissionGranted] = useState(true);
   const [query, setQuery] = useState('');
+  const [menuOpen,setMenuOpen] = useState(false);
 
   const handleSync = async () => {
     try {
@@ -100,6 +103,10 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <View style={[styles.toolbar, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+        <TouchableOpacity accessibilityLabel="Contact actions" onPress={()=>setMenuOpen(open=>!open)}
+          style={[styles.refreshBtn,{backgroundColor:theme.colors.emerald}]}>
+          <Plus size={21} color="#fff"/>
+        </TouchableOpacity>
         <View style={[styles.searchBox, { backgroundColor: theme.colors.surfaceSecondary }]}>
           <Search size={18} color={theme.colors.textMuted} />
           <TextInput
@@ -114,6 +121,16 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
           <RefreshCw size={18} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
+      {menuOpen && <View style={{paddingHorizontal:16,backgroundColor:theme.colors.surface}}>
+        {['New Contact','New Group','New Broadcast'].map(label=><TouchableOpacity key={label} style={{minHeight:46,justifyContent:'center'}}
+          onPress={async()=>{
+            setMenuOpen(false);
+            try {
+              if (label==='New Contact') { await Contacts.presentFormAsync(null); await handleSync(); }
+              else navigation.navigate(label==='New Group'?'CreateGroup':'BroadcastsList',label==='New Broadcast'?{create:true}:undefined);
+            } catch(err) {Alert.alert(label,(err as Error).message);}
+          }}><Text style={{color:theme.colors.textPrimary,fontWeight:'600'}}>{label}</Text></TouchableOpacity>)}
+      </View>}
 
       {!permissionGranted && (
         <View style={[styles.notice, { backgroundColor: theme.colors.surface, borderColor: theme.colors.warning }]}>
@@ -138,6 +155,10 @@ export const ContactsScreen: React.FC<Props> = ({ navigation }) => {
             onPress={() => (item.isRegistered ? contactActions(item) : handleInvite(item))}
             style={[styles.row, { borderBottomColor: theme.colors.border }]}
           >
+            <View style={{width:44,height:44,borderRadius:22,backgroundColor:theme.colors.surfaceSecondary,marginRight:12,alignItems:'center',justifyContent:'center'}}>
+              {item.avatarUrl ? <Image source={{uri:item.avatarUrl}} style={{width:44,height:44,borderRadius:22}}/> :
+                <Text style={{color:theme.colors.emerald,fontSize:19,fontWeight:'700'}}>{item.savedName.slice(0,1).toUpperCase()}</Text>}
+            </View>
             <View style={{ flex: 1 }}>
               <Text style={{ color: theme.colors.textPrimary, fontSize: 16, fontWeight: '600' }}>
                 {item.savedName}

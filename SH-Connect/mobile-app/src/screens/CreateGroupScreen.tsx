@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
 import type { SyncedContact } from '@/types/models';
+import {chooseProfilePhoto} from '@/services/profilePhoto';
 
 export function SelectGroupContactsScreen({navigation}: {
   navigation:{navigate:(screen:'CreateGroupDetails', params:{memberIds:string[]})=>void};
@@ -59,6 +61,7 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation, route }) => {
   const [description, setDescription] = useState('');
   const [onlyAdminsCanSend, setOnlyAdminsCanSend] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [avatarUrl,setAvatarUrl]=useState<string>();
 
   const handleCreateGroup = async () => {
     if (creating) return;
@@ -75,6 +78,7 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation, route }) => {
           description: description.trim(),
           onlyAdminsCanSend,
           memberIds: route.params.memberIds,
+          avatarUrl,
         }),
       });
       navigation.pop(2);
@@ -90,6 +94,13 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation, route }) => {
         <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
           {route.params.memberIds.length ? route.params.memberIds.length + ' selected' : 'Only you for now'}
         </Text>
+        <TouchableOpacity disabled={creating} style={{alignItems:'center',paddingVertical:12}} onPress={async()=>{
+          try{const photo=await chooseProfilePhoto();if(photo)setAvatarUrl(photo);}
+          catch(error){Alert.alert('Group photo',(error as Error).message);}
+        }}>
+          {avatarUrl?<Image source={{uri:avatarUrl}} style={{width:85,height:85,borderRadius:43}}/>:
+            <Text style={{color:theme.colors.emerald,fontWeight:'700'}}>Add group photo</Text>}
+        </TouchableOpacity>
 
         <TextInput
           value={name}

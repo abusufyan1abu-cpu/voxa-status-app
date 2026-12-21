@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
-import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { Plus, Search, Users } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';

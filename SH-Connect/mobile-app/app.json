@@ -2,7 +2,7 @@
   "expo": {
     "name": "VOXA",
     "slug": "voxa",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/icon.jpg",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.voxa.app",
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.jpg",
         "backgroundColor": "#0A192F"
@@ -70,7 +70,8 @@
           "color": "#059669"
         }
       ],
-      "./plugins/withAndroidBuildCompatibility"
+      "./plugins/withAndroidBuildCompatibility",
+      "./plugins/withVoxaCallControls"
     ],
     "extra": {
       "privacyPolicyUrl": "https://voxa.example.com/privacy-policy",

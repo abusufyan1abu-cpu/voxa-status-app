@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import { ProfilePrivacyEditor } from '@/components/ProfilePrivacyEditor';
 import { StatusAudiencePicker } from '@/components/StatusAudiencePicker';
@@ -6,14 +6,15 @@ import {
   Alert,
   BackHandler,
   Image,
+  Linking,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { BubbleInput as TextInput } from '@/components/BubbleInput';
 import {
   Bell,
   ChevronRight,
@@ -30,16 +31,21 @@ import {
 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
-import { authenticateWithBiometrics, checkBiometricCapability, promptBiometricUnlock } from '@/services/biometricLock';
+import {
+  authenticateWithBiometrics,
+  checkBiometricCapability,
+  promptBiometricUnlock,
+} from '@/services/biometricLock';
 import { voxaSecurityApi } from '@/services/apiClient';
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ConnectedDeviceSession } from '@/types/models';
+import { clearDownloadedMedia } from '@/services/mediaService';
 
 interface Props {
   navigation: {
     navigate: (screen: string, params?: Record<string, unknown>) => void;
-    setOptions: (options: {headerShown: boolean}) => void;
+    setOptions: (options: { headerShown: boolean }) => void;
   };
 }
 
@@ -56,12 +62,23 @@ type SettingsSection =
   | 'notifications'
   | 'storage'
   | 'appearance'
-  | 'about';
+  | 'about'
+  | 'security'
+  | 'other';
 
 export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const { theme, mode, toggleTheme } = useAppTheme();
   const { user, logout } = useAuth();
-  const [section, setSection] = useState<SettingsSection>('main');
+  const [section, updateSection] = useState<SettingsSection>('main');
+  const sectionHistory = useRef<SettingsSection[]>([]);
+  const setSection = (next: SettingsSection) => {
+    if (next === section) return;
+    sectionHistory.current.push(section);
+    updateSection(next);
+  };
+  const goBackSection = useCallback(() => {
+    updateSection(sectionHistory.current.pop() ?? 'main');
+  }, []);
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [sessions, setSessions] = useState<ConnectedDeviceSession[]>([]);
   const [usernameDraft, setUsernameDraft] = useState(user?.username || '');
@@ -74,7 +91,10 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const [defaultTimerSec, setDefaultTimerSec] = useState<number>(0);
 
   useEffect(() => {
-    keystore.isAppLockEnabled().then(setAppLockEnabled).catch(() => {});
+    keystore
+      .isAppLockEnabled()
+      .then(setAppLockEnabled)
+      .catch(() => {});
   }, []);
 
   const loadSessions = useCallback(async () => {
@@ -87,29 +107,38 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   }, []);
 
   useLayoutEffect(() => {
-    navigation.setOptions({headerShown: section === 'main'});
+    navigation.setOptions({ headerShown: section === 'main' });
   }, [navigation, section]);
 
-  useFocusEffect(useCallback(() => {
-    if (section === 'linked_devices') void loadSessions();
-    if (section === 'main') return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSection(section.startsWith('privacy_') ? 'privacy' : 'main');
-      return true;
-    });
-    return () => listener.remove();
-  }, [loadSessions, section]));
+  useFocusEffect(
+    useCallback(() => {
+      if (section === 'linked_devices') void loadSessions();
+      if (section === 'main') return;
+      const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+        goBackSection();
+        return true;
+      });
+      return () => listener.remove();
+    }, [loadSessions, section, goBackSection])
+  );
 
   useEffect(() => {
     if (section !== 'privacy' && section !== 'privacy_disappearing') return;
     let active = true;
-    voxaSecurityApi.getPrivacySettings().then(({settings}) => {
-      if (!active) return;
-      setReadReceipts(settings.readReceiptsEnabled === true);
-      setProtectIpCalls(settings.callsProtectIp === true);
-      setDefaultTimerSec(Number(settings.defaultMessageTimerSeconds) || 0);
-    }).catch(error => { if (active) Alert.alert('Privacy', error.message); });
-    return () => { active = false; };
+    voxaSecurityApi
+      .getPrivacySettings()
+      .then(({ settings }) => {
+        if (!active) return;
+        setReadReceipts(settings.readReceiptsEnabled === true);
+        setProtectIpCalls(settings.callsProtectIp === true);
+        setDefaultTimerSec(Number(settings.defaultMessageTimerSeconds) || 0);
+      })
+      .catch((error) => {
+        if (active) Alert.alert('Privacy', error.message);
+      });
+    return () => {
+      active = false;
+    };
   }, [section]);
 
   const syncPrivacy = async (patch: Record<string, unknown>) => {
@@ -124,7 +153,10 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     if (next) {
       const cap = await checkBiometricCapability();
       if (!cap.available) {
-        Alert.alert('Biometric Lock', 'Enroll a fingerprint, face unlock, or device PIN in Android Settings first.');
+        Alert.alert(
+          'Biometric Lock',
+          'Enroll a fingerprint, face unlock, or device PIN in Android Settings first.'
+        );
         return;
       }
       const verified = await promptBiometricUnlock('Enable VOXA App Lock');
@@ -137,15 +169,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   if (section === 'linked_devices') {
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('main')} style={styles.backLink}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
         </TouchableOpacity>
         <TouchableOpacity
           onPress={async () => {
             const result = await authenticateWithBiometrics('Confirm to link a device');
             if (result.success) navigation.navigate('DeviceLinkScanner');
-            else if (result.error && result.error !== 'Authentication canceled') Alert.alert('Link a Device', result.error);
+            else if (result.error && result.error !== 'Authentication canceled')
+              Alert.alert('Link a Device', result.error);
           }}
           style={[styles.primaryBtn, { backgroundColor: theme.colors.emerald, marginBottom: 14 }]}
         >
@@ -156,7 +191,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {sessions.length === 0 ? (
             <View style={{ padding: 18 }}>
               <Text style={{ color: theme.colors.textSecondary }}>
-                Connect to your VOXA backend server to view active linked devices and revoke sessions.
+                Connect to your VOXA backend server to view active linked devices and revoke
+                sessions.
               </Text>
             </View>
           ) : (
@@ -164,7 +200,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               <View key={s.deviceId} style={styles.row}>
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: theme.colors.textPrimary, fontWeight: '600' }}>
-                    {s.deviceName || s.platform.toUpperCase()} {s.isCurrent ? '(Primary Device)' : ''}
+                    {s.deviceName || s.platform.toUpperCase()}{' '}
+                    {s.isCurrent ? '(Primary Device)' : ''}
                   </Text>
                   <Text style={{ color: theme.colors.textMuted, fontSize: 12 }}>
                     Last active {new Date(s.lastActiveAt).toLocaleString()}
@@ -189,12 +226,17 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   }
 
   if (section === 'privacy_last_seen' || section === 'privacy_profile_photo') {
-    return <ProfilePrivacyEditor key={section} rule={section === 'privacy_last_seen' ? 'last_seen' : 'profile_photo'}
-      onBack={() => setSection('privacy')} />;
+    return (
+      <ProfilePrivacyEditor
+        key={section}
+        rule={section === 'privacy_last_seen' ? 'last_seen' : 'profile_photo'}
+        onBack={goBackSection}
+      />
+    );
   }
 
   if (section === 'privacy_status') {
-    return <StatusAudiencePicker onBack={() => setSection('privacy')} onSaved={() => setSection('privacy')} />;
+    return <StatusAudiencePicker onBack={goBackSection} onSaved={goBackSection} />;
   }
 
   if (section === 'privacy_disappearing') {
@@ -206,7 +248,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
       { label: '90 Days', sec: 7776000 },
     ];
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
         <TouchableOpacity onPress={() => setSection('privacy')} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Privacy</Text>
         </TouchableOpacity>
@@ -238,7 +282,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                   text: 'Apply',
                   onPress: async () => {
                     try {
-                      const res = await voxaSecurityApi.applyDefaultTimerToExisting(defaultTimerSec);
+                      const res =
+                        await voxaSecurityApi.applyDefaultTimerToExisting(defaultTimerSec);
                       Alert.alert('Updated', `Applied to ${res.updatedChats} conversations.`);
                     } catch (e) {
                       Alert.alert('Backend Required', (e as Error).message);
@@ -250,7 +295,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           }}
           style={[styles.primaryBtn, { backgroundColor: theme.colors.emerald }]}
         >
-          <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Apply to All Eligible Existing Chats</Text>
+          <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>
+            Apply to All Eligible Existing Chats
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     );
@@ -258,29 +305,41 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   if (section === 'privacy') {
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('main')} style={styles.backLink}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
           <TouchableOpacity onPress={() => setSection('privacy_last_seen')} style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Last Seen & Online</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Last Seen & Online
+            </Text>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
           <TouchableOpacity onPress={() => setSection('privacy_status')} style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Status — Who Can See</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Status — Who Can See
+            </Text>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
           <TouchableOpacity onPress={() => setSection('privacy_profile_photo')} style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Profile Photo</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Profile Photo
+            </Text>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
           <TouchableOpacity onPress={() => setSection('privacy_disappearing')} style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Default Message Timer</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Default Message Timer
+            </Text>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
           <View style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Read Receipts</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Read Receipts
+            </Text>
             <Switch
               value={readReceipts}
               onValueChange={(v) => {
@@ -291,7 +350,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             />
           </View>
           <View style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Protect IP Address in Calls</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Protect IP Address in Calls
+            </Text>
             <Switch
               value={protectIpCalls}
               onValueChange={(v) => {
@@ -302,7 +363,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             />
           </View>
           <View style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>App Lock (Fingerprint / Face)</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              App Lock (Fingerprint / Face)
+            </Text>
             <Switch
               value={appLockEnabled}
               onValueChange={handleToggleAppLock}
@@ -310,7 +373,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             />
           </View>
           <TouchableOpacity onPress={() => navigation.navigate('Contacts')} style={styles.row}>
-            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>Blocked Contacts</Text>
+            <Text style={[styles.rowLabel, { color: theme.colors.textPrimary }]}>
+              Blocked Contacts
+            </Text>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
         </View>
@@ -320,18 +385,25 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   if (section === 'account') {
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('main')} style={styles.backLink}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
         </TouchableOpacity>
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 10 }]}>
+        <View
+          style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 10 }]}
+        >
           <Text style={{ color: theme.colors.textPrimary, fontWeight: '700' }}>Username</Text>
           <TextInput
             value={usernameDraft}
             onChangeText={setUsernameDraft}
             placeholder="Unique username"
             placeholderTextColor={theme.colors.textMuted}
-            style={[styles.input, { backgroundColor: theme.colors.background, color: theme.colors.textPrimary }]}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, color: theme.colors.textPrimary },
+            ]}
           />
           <TouchableOpacity
             onPress={async () => {
@@ -347,14 +419,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Save Username</Text>
           </TouchableOpacity>
 
-          <Text style={{ color: theme.colors.textPrimary, fontWeight: '700', marginTop: 8 }}>Password (Argon2id)</Text>
+          <Text style={{ color: theme.colors.textPrimary, fontWeight: '700', marginTop: 8 }}>
+            Password (Argon2id)
+          </Text>
           <TextInput
             value={newPassword}
             onChangeText={setNewPassword}
             secureTextEntry
             placeholder="New account password (8+ chars)"
             placeholderTextColor={theme.colors.textMuted}
-            style={[styles.input, { backgroundColor: theme.colors.background, color: theme.colors.textPrimary }]}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, color: theme.colors.textPrimary },
+            ]}
           />
           <TouchableOpacity
             onPress={async () => {
@@ -381,7 +458,10 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             secureTextEntry
             placeholder="6-digit PIN"
             placeholderTextColor={theme.colors.textMuted}
-            style={[styles.input, { backgroundColor: theme.colors.background, color: theme.colors.textPrimary }]}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, color: theme.colors.textPrimary },
+            ]}
           />
           <TouchableOpacity
             onPress={async () => {
@@ -402,10 +482,130 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     );
   }
 
+  if (section === 'security') {
+    return (
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+        </TouchableOpacity>
+        <View
+          style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 12 }]}
+        >
+          <Text style={{ color: theme.colors.textPrimary, fontSize: 18, fontWeight: '700' }}>
+            Security
+          </Text>
+          <View style={styles.row}>
+            <Text style={{ color: theme.colors.textPrimary, flex: 1 }}>App lock</Text>
+            <Switch value={appLockEnabled} onValueChange={handleToggleAppLock} />
+          </View>
+          <TouchableOpacity style={styles.row} onPress={() => setSection('account')}>
+            <Text style={{ color: theme.colors.emerald }}>Password and two-step PIN</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.row}
+            onPress={() => {
+              void loadSessions();
+              setSection('linked_devices');
+            }}
+          >
+            <Text style={{ color: theme.colors.emerald }}>Linked devices</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (section === 'other') {
+    const options = [
+      ['Groups', () => navigation.navigate('GroupsList')],
+      ['Broadcasts', () => navigation.navigate('BroadcastsList')],
+      ['Appearance', () => setSection('appearance')],
+      ['About VOXA', () => setSection('about')],
+      ['Help and support', () => navigation.navigate('Legal', { doc: 'support' })],
+    ] as const;
+    return (
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+        </TouchableOpacity>
+        <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
+          {options.map(([label, action]) => (
+            <TouchableOpacity key={label} onPress={action} style={styles.row}>
+              <Text style={{ color: theme.colors.textPrimary }}>{label}</Text>
+              <ChevronRight color={theme.colors.textMuted} size={18} />
+            </TouchableOpacity>
+          ))}
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (section === 'notifications') {
+    return (
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+        </TouchableOpacity>
+        <View
+          style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 12 }]}
+        >
+          <Text style={{ color: theme.colors.textPrimary, fontSize: 18, fontWeight: '700' }}>
+            Notifications
+          </Text>
+          <Text style={{ color: theme.colors.textSecondary }}>
+            Message and call alerts use the Android notification controls. Background delivery will
+            become available after Firebase setup is completed.
+          </Text>
+          <TouchableOpacity style={styles.row} onPress={() => void Linking.openSettings()}>
+            <Text style={{ color: theme.colors.emerald }}>Open Android notification settings</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  if (section === 'chats') {
+    return (
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+        </TouchableOpacity>
+        <View
+          style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 14 }]}
+        >
+          <Text style={{ color: theme.colors.textPrimary, fontSize: 18, fontWeight: '700' }}>
+            Chat settings
+          </Text>
+          <View style={styles.row}>
+            <Text style={{ color: theme.colors.textPrimary, flex: 1 }}>Dark mode</Text>
+            <Switch value={mode === 'dark'} onValueChange={toggleTheme} />
+          </View>
+          <TouchableOpacity style={styles.row} onPress={() => setSection('privacy_disappearing')}>
+            <Text style={{ color: theme.colors.emerald }}>Default disappearing messages</Text>
+          </TouchableOpacity>
+          <Text style={{ color: theme.colors.textSecondary }}>
+            Open a chat profile to change its wallpaper, lock it, or view shared media and
+            documents.
+          </Text>
+        </View>
+      </ScrollView>
+    );
+  }
+
   if (section === 'appearance') {
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('main')} style={styles.backLink}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
@@ -424,38 +624,54 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   if (section !== 'main') {
     return (
-      <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <TouchableOpacity onPress={() => setSection('main')} style={styles.backLink}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      >
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
           <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface, padding: 18 }]}>
-          <Text style={{ color: theme.colors.textPrimary, fontSize: 16, fontWeight: '700', marginBottom: 8 }}>
-            {section === 'chats'
-              ? 'Chats & Encrypted Backups'
-              : section === 'notifications'
-              ? 'Notifications'
-              : section === 'storage'
-              ? 'Storage & Data'
-              : 'About VOXA'}
+          <Text
+            style={{
+              color: theme.colors.textPrimary,
+              fontSize: 18,
+              fontWeight: '700',
+              marginBottom: 8,
+            }}
+          >
+            {section === 'storage' ? 'Storage' : 'About VOXA'}
           </Text>
           <Text style={{ color: theme.colors.textSecondary, lineHeight: 20 }}>
-            {section === 'chats'
-              ? 'Configure theme, wallpapers, encrypted local backups, archived chats, font size, and export tools.'
-              : section === 'notifications'
-              ? 'Manage Personal, Group, Broadcast, Call, and Status notification alerts.'
-              : section === 'storage'
-              ? 'Clear SQLite offline cache and encrypted media downloads.'
-              : 'VOXA v1.0.0 — End-to-end encrypted personal chats, groups, and private broadcasts.'}
+            {section === 'storage'
+              ? 'Manage downloaded attachment files on this device.'
+              : 'VOXA · Private messaging, calls and status updates.'}
           </Text>
           {section === 'storage' && (
             <TouchableOpacity
               onPress={async () => {
-                await localDb.clearAllLocalData();
-                Alert.alert('Cleared', 'Local SQLite offline cache cleared.');
+                Alert.alert(
+                  'Clear downloaded media',
+                  'Remove downloaded attachment files? Expired server files cannot be downloaded again.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Clear media cache',
+                      style: 'destructive',
+                      onPress: async () => {
+                        try {
+                          await clearDownloadedMedia();
+                          Alert.alert('Cleared', 'Downloaded media cache cleared.');
+                        } catch (error) {
+                          Alert.alert('Storage', (error as Error).message);
+                        }
+                      },
+                    },
+                  ]
+                );
               }}
               style={[styles.primaryBtn, { backgroundColor: theme.colors.emerald, marginTop: 14 }]}
             >
-              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Clear Offline Cache</Text>
+              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Clear downloaded media</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -463,28 +679,59 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     );
   }
 
-  const items: Array<{ label: string; icon: React.ReactNode; onPress: () => void; danger?: boolean }> = [
-    { label: 'Account', icon: <KeyRound size={18} color={theme.colors.emerald} />, onPress: () => setSection('account') },
-    { label: 'Privacy', icon: <Lock size={18} color={theme.colors.emerald} />, onPress: () => setSection('privacy') },
+  const items: Array<{
+    label: string;
+    icon: React.ReactNode;
+    onPress: () => void;
+    danger?: boolean;
+  }> = [
     {
-      label: 'Linked Devices',
-      icon: <Laptop size={18} color={theme.colors.emerald} />,
-      onPress: () => {
-        setSection('linked_devices');
-      },
+      label: 'Account',
+      icon: <KeyRound size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('account'),
     },
-    { label: 'Chats', icon: <MessageSquare size={18} color={theme.colors.emerald} />, onPress: () => setSection('chats') },
-    { label: 'Notifications', icon: <Bell size={18} color={theme.colors.emerald} />, onPress: () => setSection('notifications') },
-    { label: 'Broadcasts', icon: <Megaphone size={18} color={theme.colors.emerald} />, onPress: () => navigation.navigate('BroadcastsList') },
-    { label: 'Storage & Data', icon: <Database size={18} color={theme.colors.emerald} />, onPress: () => setSection('storage') },
-    { label: 'Appearance', icon: <Palette size={18} color={theme.colors.emerald} />, onPress: () => setSection('appearance') },
-    { label: 'Help & Support', icon: <HelpCircle size={18} color={theme.colors.emerald} />, onPress: () => navigation.navigate('Legal', { doc: 'support' }) },
-    { label: 'About VOXA', icon: <Info size={18} color={theme.colors.emerald} />, onPress: () => setSection('about') },
-    { label: 'Logout', icon: <LogOut size={18} color={theme.colors.danger} />, onPress: logout, danger: true },
+    {
+      label: 'Privacy',
+      icon: <Lock size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('privacy'),
+    },
+    {
+      label: 'Notifications',
+      icon: <Bell size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('notifications'),
+    },
+    {
+      label: 'Chats',
+      icon: <MessageSquare size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('chats'),
+    },
+    {
+      label: 'Storage',
+      icon: <Database size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('storage'),
+    },
+    {
+      label: 'Security',
+      icon: <Lock size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('security'),
+    },
+    {
+      label: 'Other Settings',
+      icon: <Palette size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('other'),
+    },
+    {
+      label: 'Logout',
+      icon: <LogOut size={18} color={theme.colors.danger} />,
+      onPress: logout,
+      danger: true,
+    },
   ];
 
   return (
-    <ScrollView contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}>
+    <ScrollView
+      contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+    >
       <Text style={[styles.brandTop, { color: theme.colors.emerald }]}>VOXA</Text>
       <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Settings</Text>
 
@@ -493,12 +740,24 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         style={[styles.profileRow, { backgroundColor: theme.colors.surface }]}
       >
         <View style={[styles.avatar, { backgroundColor: theme.colors.navy }]}>
-          {user?.avatarUrl ? <Image source={{uri:user.avatarUrl}} style={{width:'100%',height:'100%',borderRadius:100}}/>
-            : <Text style={styles.avatarText}>{(user?.fullName || 'V').slice(0, 1).toUpperCase()}</Text>}
+          {user?.avatarUrl ? (
+            <Image
+              source={{ uri: user.avatarUrl }}
+              style={{ width: '100%', height: '100%', borderRadius: 100 }}
+            />
+          ) : (
+            <Text style={styles.avatarText}>
+              {(user?.fullName || 'V').slice(0, 1).toUpperCase()}
+            </Text>
+          )}
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.name, { color: theme.colors.textPrimary }]}>{user?.fullName || 'VOXA User'}</Text>
-          <Text style={[styles.handle, { color: theme.colors.emerald }]}>@{user?.username || 'username'}</Text>
+          <Text style={[styles.name, { color: theme.colors.textPrimary }]}>
+            {user?.fullName || 'VOXA User'}
+          </Text>
+          <Text style={[styles.handle, { color: theme.colors.emerald }]}>
+            @{user?.username || 'username'}
+          </Text>
           <Text style={{ color: theme.colors.emerald, fontSize: 12 }}>Edit profile</Text>
         </View>
         <ChevronRight size={18} color={theme.colors.textMuted} />
@@ -509,7 +768,12 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           <TouchableOpacity key={item.label} onPress={item.onPress} style={styles.row}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               {item.icon}
-              <Text style={[styles.rowLabel, { color: item.danger ? theme.colors.danger : theme.colors.textPrimary }]}>
+              <Text
+                style={[
+                  styles.rowLabel,
+                  { color: item.danger ? theme.colors.danger : theme.colors.textPrimary },
+                ]}
+              >
                 {item.label}
               </Text>
             </View>
@@ -535,7 +799,13 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     marginBottom: 14,
   },
-  avatar: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
+  avatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   avatarText: { color: '#FFFFFF', fontSize: 22, fontWeight: '700' },
   name: { fontSize: 17, fontWeight: '700' },
   handle: { fontSize: 13, fontWeight: '600', marginVertical: 1 },

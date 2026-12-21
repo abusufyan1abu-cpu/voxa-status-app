@@ -1,16 +1,21 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { generateDeviceIdentityKeys } from '@/crypto/voxaE2eeProtocol';
 import { promptBiometricUnlock } from '@/services/biometricLock';
-import { apiRequest, voxaSecurityApi } from '@/services/apiClient';
+import { ApiError, apiRequest, voxaSecurityApi } from '@/services/apiClient';
 import { socketService } from '@/services/socketClient';
 import { keystore } from '@/storage/keystore';
 import { initializeLocalDatabase, localDb } from '@/storage/sqlite';
 import { UserProfile } from '@/types/models';
+import {clearViewOnceCache} from '@/services/mediaService';
 
 interface AuthContextValue {
   isBootstrapping: boolean;
   isAuthenticated: boolean;
   isAppLocked: boolean;
+  sessionRestoreError:boolean;
+  restoreSession:()=>Promise<void>;
   user: UserProfile | null;
   setAuthenticatedUser: (user: UserProfile) => void;
   refreshProfile: () => Promise<void>;
@@ -22,6 +27,8 @@ const AuthContext = createContext<AuthContextValue>({
   isBootstrapping: true,
   isAuthenticated: false,
   isAppLocked: false,
+  sessionRestoreError:false,
+  restoreSession:async()=>{},
   user: null,
   setAuthenticatedUser: () => {},
   refreshProfile: async () => {},
@@ -32,6 +39,7 @@ const AuthContext = createContext<AuthContextValue>({
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [isAppLocked, setIsAppLocked] = useState(false);
+  const [sessionRestoreError,setSessionRestoreError]=useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
 
   const ensureAndPublishIdentityKeys = async () => {
@@ -57,6 +65,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshProfile = async () => {
     const profile = await apiRequest<UserProfile>('/api/v1/profile/me');
     setUser(profile);
+    await AsyncStorage.setItem('voxa_profile', JSON.stringify(profile));
   };
 
   const unlockWithBiometrics = async (): Promise<boolean> => {
@@ -67,23 +76,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return ok;
   };
 
+  const restoreSession=async()=>{
+    try{
+      await refreshProfile();
+      await ensureAndPublishIdentityKeys();
+      await socketService.connect();
+      setSessionRestoreError(false);
+    }catch{
+      setSessionRestoreError(Boolean(await keystore.getRefreshToken()));
+    }
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         await initializeLocalDatabase();
+        await clearViewOnceCache();
         const lockEnabled = await keystore.isAppLockEnabled();
         if (lockEnabled && active) {
           setIsAppLocked(true);
         }
         const token = await keystore.getAccessToken();
         if (token) {
+          const cached = await AsyncStorage.getItem('voxa_profile');
+          if (cached && active) {
+            const profile = JSON.parse(cached) as UserProfile;
+            if (profile.id === await keystore.getUserId()) setUser(profile);
+          }
           await refreshProfile();
           await ensureAndPublishIdentityKeys();
           await socketService.connect();
         }
-      } catch {
-        // Token invalid or backend offline
+      } catch (error) {
+        if(active)setSessionRestoreError(Boolean(await keystore.getRefreshToken()));
+        if (error instanceof ApiError && error.status === 401 && !await keystore.getRefreshToken()) {
+          if (active) setUser(null);
+          await AsyncStorage.removeItem('voxa_profile');
+        }
       } finally {
         if (active) {
           setIsBootstrapping(false);
@@ -96,13 +126,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') return;
+      void refreshProfile().then(ensureAndPublishIdentityKeys).then(() => socketService.connect()).catch(() => {});
+    });
+    return () => subscription.remove();
+  }, [user?.id]);
+
   const setAuthenticatedUser = (profile: UserProfile) => {
     setUser(profile);
+    void AsyncStorage.setItem('voxa_profile', JSON.stringify(profile));
     ensureAndPublishIdentityKeys();
     socketService.connect();
   };
 
   const logout = async () => {
+    setSessionRestoreError(false);
     try {
       await apiRequest('/api/v1/auth/logout', { method: 'POST' });
     } catch {
@@ -110,6 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     socketService.disconnect();
     await keystore.clearSession();
+    await AsyncStorage.removeItem('voxa_profile');
     await localDb.clearAllLocalData();
     setUser(null);
   };
@@ -120,6 +162,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isBootstrapping,
         isAuthenticated: Boolean(user),
         isAppLocked,
+        sessionRestoreError,
+        restoreSession,
         user,
         setAuthenticatedUser,
         refreshProfile,

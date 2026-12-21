@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import {useFocusEffect} from '@react-navigation/native';
+import {Alert,Image, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
@@ -15,19 +16,30 @@ export const CallsTabScreen: React.FC<Props> = ({ navigation }) => {
   const { theme } = useAppTheme();
   const [calls, setCalls] = useState<CallRecord[]>([]);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await apiRequest<{ calls: CallRecord[] }>('/api/v1/calls/history');
-        setCalls(res.calls);
-      } catch {
-        // Backend not connected yet
-      }
-    })();
-  }, []);
+  useFocusEffect(useCallback(()=>{
+    let active=true;
+    apiRequest<{calls:CallRecord[]}>('/api/v1/calls/history').then(result=>{if(active)setCalls(result.calls);})
+      .catch(error=>{if(active)Alert.alert('Call history',error.message);});
+    return ()=>{active=false;};
+  },[]));
+
+  const startCall=(item:CallRecord,callType:'audio'|'video')=>navigation.navigate('CallScreen',{
+    peerUserId:item.peerUserId,peerName:item.peerName,callType,direction:'outgoing',
+  });
+  const clear=()=>Alert.alert('Clear call history','Remove your call history from VOXA?',[
+    {text:'Cancel',style:'cancel'},
+    {text:'Clear',style:'destructive',onPress:async()=>{
+      try{await apiRequest('/api/v1/calls/history',{method:'DELETE'});setCalls([]);}
+      catch(error){Alert.alert('Call history',(error as Error).message);}
+    }},
+  ]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <View style={{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}>
+        <Text style={{color:theme.colors.textPrimary,fontSize:24,fontWeight:'700'}}>Calls</Text>
+        {calls.length?<TouchableOpacity onPress={clear}><Text style={{color:theme.colors.danger}}>Clear history</Text></TouchableOpacity>:null}
+      </View>
       <FlatList
         data={calls}
         keyExtractor={(item) => item.id}
@@ -36,13 +48,13 @@ export const CallsTabScreen: React.FC<Props> = ({ navigation }) => {
           <View style={styles.emptyState}>
             <Text style={[styles.emptyTitle, { color: theme.colors.textPrimary }]}>No Call History</Text>
             <Text style={[styles.emptyDesc, { color: theme.colors.textSecondary }]}>
-              One-to-one WebRTC audio and video calls are routed through your VOXA signaling
-              server and Coturn STUN/TURN infrastructure.
+              Your incoming and outgoing calls will appear here.
             </Text>
           </View>
         }
         renderItem={({ item }) => (
           <View style={[styles.row, { borderBottomColor: theme.colors.border }]}>
+            {item.peerAvatar&&<Image source={{uri:item.peerAvatar}} style={{width:42,height:42,borderRadius:21,marginRight:10}}/>}
             <View style={styles.leftIcon}>
               {item.outcome === 'missed' ? (
                 <PhoneMissed size={18} color={theme.colors.danger} />
@@ -55,25 +67,18 @@ export const CallsTabScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.body}>
               <Text style={[styles.peerName, { color: theme.colors.textPrimary }]}>{item.peerName}</Text>
               <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
+                {item.direction} · {item.callType==='video'?'Video':'Audio'} · {item.outcome}
+              </Text>
+              {item.phoneE164?<Text style={[styles.meta,{color:theme.colors.textMuted}]}>{item.phoneE164}</Text>:null}
+              <Text style={[styles.meta,{color:theme.colors.textMuted}]}>
                 {new Date(item.startedAt).toLocaleString()} · {item.durationSeconds}s
               </Text>
             </View>
-            <TouchableOpacity
-              onPress={() =>
-                navigation.navigate('CallScreen', {
-                  peerUserId: item.peerUserId,
-                  peerName: item.peerName,
-                  callType: item.callType,
-                  direction: 'outgoing',
-                })
-              }
-              style={styles.callBtn}
-            >
-              {item.callType === 'video' ? (
-                <Video size={20} color={theme.colors.emerald} />
-              ) : (
-                <Phone size={20} color={theme.colors.emerald} />
-              )}
+            <TouchableOpacity accessibilityLabel={'Audio call '+item.peerName} onPress={()=>startCall(item,'audio')} style={styles.callBtn}>
+              <Phone size={20} color={theme.colors.emerald}/>
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityLabel={'Video call '+item.peerName} onPress={()=>startCall(item,'video')} style={styles.callBtn}>
+              <Video size={20} color={theme.colors.emerald}/>
             </TouchableOpacity>
           </View>
         )}

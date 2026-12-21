@@ -1,0 +1,12 @@
+ALTER TABLE encrypted_media ADD COLUMN IF NOT EXISTS message_id UUID REFERENCES messages(id) ON DELETE SET NULL;
+ALTER TABLE encrypted_media ADD COLUMN IF NOT EXISTS view_once BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id UUID REFERENCES encrypted_media(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS media_open_receipts (
+  message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash CHAR(64) NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used BOOLEAN NOT NULL DEFAULT FALSE,
+  opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY(message_id,recipient_user_id)
+);

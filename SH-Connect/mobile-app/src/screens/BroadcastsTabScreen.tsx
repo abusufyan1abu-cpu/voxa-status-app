@@ -5,22 +5,24 @@ import {
   Modal,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { Check, Megaphone, Plus, Search } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
 import { BroadcastList, SyncedContact } from '@/types/models';
 
 interface Props {
+  route?:{params?:{create?:boolean}};
   navigation: {
     navigate: (screen: string, params?: Record<string, unknown>) => void;
+    setParams?:(params:{create:boolean})=>void;
   };
 }
 
-export const BroadcastsTabScreen: React.FC<Props> = ({ navigation }) => {
+export const BroadcastsTabScreen: React.FC<Props> = ({ navigation,route }) => {
   const { theme } = useAppTheme();
   const [lists, setLists] = useState<BroadcastList[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -56,6 +58,13 @@ export const BroadcastsTabScreen: React.FC<Props> = ({ navigation }) => {
       setContacts([]);
     }
   };
+
+  useEffect(()=>{
+    if(route?.params?.create){
+      void openCreator();
+      navigation.setParams?.({create:false});
+    }
+  },[route?.params?.create]);
 
   const eligibleContacts = contacts.filter((c) =>
     c.savedName.toLowerCase().includes(contactSearch.trim().toLowerCase())

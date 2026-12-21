@@ -19,6 +19,13 @@ export async function applySchema(pool: Pool, schemaFile: string | URL): Promise
       await client.query(sql);
       await client.query('INSERT INTO voxa_schema_migrations (version) VALUES ($1)', ['voxa-baseline-1']);
     }
+    for (const version of ['002_status_audience_and_media','003_encrypted_media','004_pending_calls','005_presence_expiry','006_group_management','007_view_once_media']) {
+      const applied=await client.query('SELECT 1 FROM voxa_schema_migrations WHERE version=$1',[version]);
+      if (applied.rowCount) continue;
+      const migration=await readFile(new URL('../../../database/migrations/'+version+'.sql',import.meta.url),'utf8');
+      await client.query(migration.replace(/^\s*(BEGIN|COMMIT);\s*$/gm,''));
+      await client.query('INSERT INTO voxa_schema_migrations(version) VALUES($1)',[version]);
+    }
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});

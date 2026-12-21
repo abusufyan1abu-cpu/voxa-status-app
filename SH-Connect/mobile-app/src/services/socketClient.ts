@@ -7,14 +7,18 @@ import {
   ratchetDecrypt,
   ratchetEncrypt,
 } from '@/crypto/voxaE2eeProtocol';
-import { refreshAccessToken, voxaSecurityApi } from '@/services/apiClient';
+import { apiRequest, refreshAccessToken, voxaSecurityApi } from '@/services/apiClient';
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ChatMessage } from '@/types/models';
 
 type SocketListeners = {
   onMessage?: (message: ChatMessage) => void;
-  onDeliveryUpdate?: (update: { messageId: string; clientTempId?: string; status: ChatMessage['status'] }) => void;
+  onDeliveryUpdate?: (update: {
+    messageId: string;
+    clientTempId?: string;
+    status: ChatMessage['status'];
+  }) => void;
   onTyping?: (event: { conversationId: string; userId: string; isTyping: boolean }) => void;
   onIncomingCall?: (signal: Record<string, unknown>) => void;
   onCallSignal?: (signal: Record<string, unknown>) => void;
@@ -28,10 +32,13 @@ class SocketService {
   private pendingIce: Record<string, unknown>[] = [];
   private connectionSubscribers = new Set<(connected: boolean) => void>();
   private messageSubscribers = new Set<(message: ChatMessage) => void>();
+  private deliverySubscribers = new Set<NonNullable<SocketListeners['onDeliveryUpdate']>>();
   private outboxInFlight = new Set<string>();
   private flushing = false;
   private retryTimer?: ReturnType<typeof setInterval>;
   private callsAvailable = false;
+  private syncingInbox=false;
+  private presenceTimer?: ReturnType<typeof setInterval>;
 
   setCallsAvailable(available: boolean): void {
     this.callsAvailable = available;
@@ -42,21 +49,36 @@ class SocketService {
   subscribeToConnection(listener: (connected: boolean) => void): () => void {
     this.connectionSubscribers.add(listener);
     listener(Boolean(this.socket?.connected));
-    return () => { this.connectionSubscribers.delete(listener); };
+    return () => {
+      this.connectionSubscribers.delete(listener);
+    };
   }
 
   subscribeToMessages(listener: (message: ChatMessage) => void): () => void {
     this.messageSubscribers.add(listener);
-    return () => { this.messageSubscribers.delete(listener); };
+    return () => {
+      this.messageSubscribers.delete(listener);
+    };
+  }
+
+  subscribeToReceipts(listener: NonNullable<SocketListeners['onDeliveryUpdate']>): () => void {
+    this.deliverySubscribers.add(listener);
+    return () => {
+      this.deliverySubscribers.delete(listener);
+    };
   }
 
   private reportConnection(connected: boolean): void {
     this.listeners.onConnectionChange?.(connected);
-    this.connectionSubscribers.forEach(listener => listener(connected));
+    this.connectionSubscribers.forEach((listener) => listener(connected));
   }
 
   takeCallCandidates(callId: string, peerId: string) {
-    return this.pendingIce.splice(0).filter(s => s.callId === callId && s.fromUserId === peerId);
+    return this.pendingIce.splice(0).filter((s) => s.callId === callId && s.fromUserId === peerId);
+  }
+
+  restoreCallCandidates(signals: Record<string, unknown>[]): void {
+    this.pendingIce.push(...signals.slice(-64));
   }
 
   setListeners(next: SocketListeners): void {
@@ -89,12 +111,18 @@ class SocketService {
     this.socket.on('connect', async () => {
       this.socket?.emit('presence:available', this.callsAvailable);
       this.reportConnection(true);
+      await this.syncPendingInbox().catch(()=>{});
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = setInterval(() => {
+        if (this.callsAvailable) this.socket?.emit('presence:available', true);
+      }, 20000);
       clearInterval(this.retryTimer);
       this.retryTimer = setInterval(() => void this.flushPendingOutbox().catch(() => {}), 10000);
       await this.flushPendingOutbox().catch(() => {});
     });
 
     this.socket.on('disconnect', () => {
+      clearInterval(this.presenceTimer);
       clearInterval(this.retryTimer);
       this.reportConnection(false);
     });
@@ -104,7 +132,8 @@ class SocketService {
       if (error.message !== 'Invalid token' || !this.callsAvailable) return;
       try {
         const currentToken = await keystore.getAccessToken();
-        const accessToken = currentToken && currentToken !== token ? currentToken : await refreshAccessToken();
+        const accessToken =
+          currentToken && currentToken !== token ? currentToken : await refreshAccessToken();
         if (this.socket !== connectingSocket || !accessToken || accessToken === token) return;
         token = accessToken;
         connectingSocket.auth = { token, deviceId };
@@ -116,12 +145,10 @@ class SocketService {
 
     this.socket.on(
       'message:new',
-      async (
-        rawMsg: ChatMessage & { ciphertextEnvelope?: EncryptedMessageEnvelope | null }
-      ) => {
+      async (rawMsg: ChatMessage & { ciphertextEnvelope?: EncryptedMessageEnvelope | null }) => {
         const decryptedMsg = await this.cacheIncomingMessage({ ...rawMsg, status: 'delivered' });
         this.listeners.onMessage?.(decryptedMsg);
-        this.messageSubscribers.forEach(listener => listener(decryptedMsg));
+        this.messageSubscribers.forEach((listener) => listener(decryptedMsg));
         this.socket?.emit('message:delivered', {
           messageId: decryptedMsg.id,
           conversationId: decryptedMsg.conversationId,
@@ -131,13 +158,29 @@ class SocketService {
 
     this.socket.on(
       'message:status',
-      (payload: { messageId: string; clientTempId?: string; status: ChatMessage['status'] }) => {
+      async (payload: {
+        messageId: string;
+        clientTempId?: string;
+        status: ChatMessage['status'];
+      }) => {
+        await localDb.updateMessageStatus(payload.messageId, payload.status);
         this.listeners.onDeliveryUpdate?.(payload);
+        this.deliverySubscribers.forEach((listener) => listener(payload));
       }
     );
 
-    this.socket.on('typing:update', (payload: { conversationId: string; userId: string; isTyping: boolean }) => {
-      this.listeners.onTyping?.(payload);
+    this.socket.on(
+      'typing:update',
+      (payload: { conversationId: string; userId: string; isTyping: boolean }) => {
+        this.listeners.onTyping?.(payload);
+      }
+    );
+
+    this.socket.on('message:deleted',async({messageId}:{messageId:string})=>{
+      const message=await localDb.markMessageDeleted(messageId);
+      if(!message)return;
+      this.listeners.onMessage?.(message);
+      this.messageSubscribers.forEach(listener=>listener(message));
     });
 
     this.socket.on('call:signal', (payload: Record<string, unknown>) => {
@@ -155,6 +198,16 @@ class SocketService {
       return msg;
     }
     try {
+      if ('recipients' in msg.ciphertextEnvelope) {
+        const owner = await keystore.getUserId();
+        const recipients = msg.ciphertextEnvelope.recipients as Record<
+          string,
+          EncryptedMessageEnvelope
+        >;
+        const selected = owner && recipients[owner];
+        if (!selected) return { ...msg, body: '[Message was sent before this device joined]' };
+        msg = { ...msg, ciphertextEnvelope: selected };
+      }
       const identity = await keystore.getIdentityKeys();
       if (!identity) {
         return { ...msg, body: '[Encrypted message — device key missing]' };
@@ -163,11 +216,11 @@ class SocketService {
       let session = await localDb.getRatchetSession(msg.senderId);
       if (
         session &&
-        session.peerIdentityDhPubB64 !== msg.ciphertextEnvelope.senderIdentityDhPubB64
+        session.peerIdentityDhPubB64 !== msg.ciphertextEnvelope!.senderIdentityDhPubB64
       ) {
         this.listeners.onIdentityKeyChanged?.({
           peerUserId: msg.senderId,
-          newIdentityPubB64: msg.ciphertextEnvelope.senderIdentityDhPubB64,
+          newIdentityPubB64: msg.ciphertextEnvelope!.senderIdentityDhPubB64,
         });
         session = null;
       }
@@ -177,12 +230,12 @@ class SocketService {
           identity,
           msg.senderId,
           'primary',
-          msg.ciphertextEnvelope
+          msg.ciphertextEnvelope!
         );
       }
 
       const aad = new TextEncoder().encode(`${msg.conversationId}:${msg.senderId}`);
-      const { nextSession, plaintext } = ratchetDecrypt(session, msg.ciphertextEnvelope, aad);
+      const { nextSession, plaintext } = ratchetDecrypt(session, msg.ciphertextEnvelope!, aad);
       await localDb.saveRatchetSession(nextSession);
 
       const decoded = JSON.parse(new TextDecoder().decode(plaintext)) as {
@@ -202,22 +255,84 @@ class SocketService {
 
   private incomingWork: Promise<unknown> = Promise.resolve();
 
+  async syncPendingInbox():Promise<void>{
+    if(this.syncingInbox)return;
+    this.syncingInbox=true;
+    try{
+      let cursor:{afterAt:string;afterId:string}|null=null;
+      do{
+        const query=cursor?'?afterAt='+encodeURIComponent(cursor.afterAt)+'&afterId='+encodeURIComponent(cursor.afterId):'';
+        const page: {messages:ChatMessage[];nextCursor:{afterAt:string;afterId:string}|null}=await apiRequest('/api/v1/messages/pending'+query);
+        for(const message of page.messages){
+          const decoded=await this.cacheIncomingMessage(message);
+          this.socket?.emit('message:delivered',{messageId:message.id});
+          this.listeners.onMessage?.(decoded);
+          this.messageSubscribers.forEach(listener=>listener(decoded));
+        }
+        cursor=page.nextCursor;
+      }while(cursor&&this.socket?.connected);
+    }finally{this.syncingInbox=false;}
+  }
+
   cacheIncomingMessage(message: ChatMessage): Promise<ChatMessage> {
     const work = this.incomingWork.then(async () => {
       const [cached] = await localDb.getMessages(message.conversationId, message.clientTempId);
-      if (cached?.ciphertextEnvelope && !cached.body.startsWith('[Unable to decrypt') &&
-          !cached.body.startsWith('[Encrypted message')) return cached;
-      const decoded = await this.decryptIncomingMessage({ ...message, body: message.body ?? '', status: message.status ?? 'delivered' });
+      if(message.deletedForEveryone||cached?.deletedForEveryone){
+        const deleted={...cached,...message,body:'This message was deleted',deletedForEveryone:true,
+          ciphertextEnvelope:null,attachment:null};
+        await localDb.saveMessage(deleted);
+        return deleted;
+      }
+      if(message.isViewOnce&&message.viewOnceOpenedAt){
+        const opened={...message,body:'Opened (View Once)',attachment:null,ciphertextEnvelope:null};
+        await localDb.saveMessage(opened);
+        return opened;
+      }
+      if (cached?.viewOnceOpenedAt) return cached;
+      if (
+        cached?.ciphertextEnvelope &&
+        !cached.body.startsWith('[Unable to decrypt') &&
+        !cached.body.startsWith('[Encrypted message')
+      ) {
+        const rank = { pending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
+        const status =
+          rank[message.status ?? 'sent'] > rank[cached.status] ? message.status : cached.status;
+        const reconciled = { ...cached, id: message.id, status: status ?? cached.status };
+        await localDb.saveMessage(reconciled);
+        return reconciled;
+      }
+      const decoded = await this.decryptIncomingMessage({
+        ...message,
+        body: message.body ?? '',
+        status: message.status ?? 'delivered',
+      });
       await localDb.saveMessage(decoded);
+      if (message.senderId !== (await keystore.getUserId()))
+        this.socket?.emit('message:delivered', { messageId: decoded.id });
       return decoded;
     });
     this.incomingWork = work.catch(() => {});
     return work;
   }
 
-  async sendEncryptedDirectMessage(
+  private encryptionWork: Promise<unknown> = Promise.resolve();
+
+  sendEncryptedDirectMessage(
     peerUserId: string,
-    message: ChatMessage
+    message: ChatMessage,
+    queue = true
+  ): Promise<ChatMessage> {
+    const work = this.encryptionWork.then(() =>
+      this.prepareEncryptedDirectMessage(peerUserId, message, queue)
+    );
+    this.encryptionWork = work.catch(() => {});
+    return work;
+  }
+
+  private async prepareEncryptedDirectMessage(
+    peerUserId: string,
+    message: ChatMessage,
+    queue = true
   ): Promise<ChatMessage> {
     const identity = await keystore.getIdentityKeys();
     if (!identity) {
@@ -241,7 +356,7 @@ class SocketService {
     const payloadBytes = new TextEncoder().encode(
       JSON.stringify({
         body: message.body,
-        attachment: message.attachment ?? null,
+        attachment: message.attachment ? { ...message.attachment, localUri: undefined } : null,
       })
     );
 
@@ -256,9 +371,27 @@ class SocketService {
 
     const localRecord: ChatMessage = { ...message, ciphertextEnvelope: envelope };
     await localDb.saveMessage(localRecord);
-    await localDb.enqueueOutbox(localRecord);
+    if (queue) await localDb.enqueueOutbox(localRecord);
 
     return localRecord;
+  }
+
+  async prepareGroupMessage(message: ChatMessage, groupId: string): Promise<ChatMessage> {
+    const { members } = await apiRequest<{ members: Array<{ userId: string }> }>(
+      '/api/v1/groups/' + groupId + '/members'
+    );
+    const recipients: Record<string, EncryptedMessageEnvelope> = {};
+    for (const member of members) {
+      if (member.userId === message.senderId) continue;
+      const encrypted = await this.sendEncryptedDirectMessage(member.userId, message, false);
+      if (encrypted.ciphertextEnvelope) recipients[member.userId] = encrypted.ciphertextEnvelope;
+    }
+    // Each member receives a separate envelope using the existing device session.
+    const groupEnvelope = { kind: 'group', recipients } as unknown as EncryptedMessageEnvelope;
+    const result = { ...message, ciphertextEnvelope: groupEnvelope };
+    await localDb.saveMessage(result);
+    await localDb.enqueueOutbox(result);
+    return result;
   }
 
   async sendMessage(message: ChatMessage, peerUserId?: string | null): Promise<void> {
@@ -268,7 +401,12 @@ class SocketService {
   }
 
   private async dispatchEnvelopeOverSocket(message: ChatMessage): Promise<void> {
-    if (!this.socket?.connected || !message.ciphertextEnvelope || this.outboxInFlight.has(message.clientTempId)) return;
+    if (
+      !this.socket?.connected ||
+      !message.ciphertextEnvelope ||
+      this.outboxInFlight.has(message.clientTempId)
+    )
+      return;
     this.outboxInFlight.add(message.clientTempId);
 
     this.socket.timeout(15000).emit(
@@ -277,11 +415,16 @@ class SocketService {
         clientTempId: message.clientTempId,
         conversationId: message.conversationId,
         type: message.type,
+        isViewOnce: message.isViewOnce ?? false,
+        mediaId: message.attachment?.remoteUrl ? message.attachment.id : undefined,
         ciphertextEnvelope: message.ciphertextEnvelope,
         replyToMessageId: message.replyToMessageId ?? null,
         expiresAt: message.expiresAt ?? null,
       },
-      async (error: Error | null, ack: { ok: boolean; serverId?: string; status?: ChatMessage['status'] }) => {
+      async (
+        error: Error | null,
+        ack: { ok: boolean; serverId?: string; status?: ChatMessage['status'] }
+      ) => {
         try {
           if (error || !ack?.ok) return;
           await localDb.saveMessage({
@@ -295,6 +438,13 @@ class SocketService {
             clientTempId: message.clientTempId,
             status: ack.status || 'sent',
           });
+          this.deliverySubscribers.forEach((listener) =>
+            listener({
+              messageId: ack.serverId || message.id,
+              clientTempId: message.clientTempId,
+              status: ack.status || 'sent',
+            })
+          );
         } catch {
           // The server deduplicates retries by the original client message ID.
         } finally {
@@ -320,7 +470,16 @@ class SocketService {
           await this.dispatchEnvelopeOverSocket(item);
           continue;
         }
-        const peerId = item.peerUserId ?? conversations.find(c => c.id === item.conversationId)?.peerUserId;
+        const peerId =
+          item.peerUserId ?? conversations.find((c) => c.id === item.conversationId)?.peerUserId;
+        const group = conversations.find((c) => c.id === item.conversationId);
+        if (!peerId && group?.groupId) {
+          try {
+            const encrypted = await this.prepareGroupMessage(item, group.groupId);
+            await this.dispatchEnvelopeOverSocket(encrypted);
+          } catch {}
+          continue;
+        }
         if (!peerId) continue;
         try {
           const encrypted = await this.sendEncryptedDirectMessage(peerId, item);
@@ -347,14 +506,19 @@ class SocketService {
   }
 
   async sendCallOffer(payload: Record<string, unknown>): Promise<void> {
-    if (!this.socket?.connected) throw new Error('VOXA is reconnecting. Try calling again in a moment.');
-    const reply: { ok?: boolean; error?: string } = await this.socket.timeout(12000)
+    if (!this.socket?.connected)
+      throw new Error('VOXA is reconnecting. Try calling again in a moment.');
+    const reply: { ok?: boolean; error?: string } = await this.socket
+      .timeout(12000)
       .emitWithAck('call:signal', payload)
-      .catch(() => { throw new Error('The call request timed out. Please try again.'); });
+      .catch(() => {
+        throw new Error('The call request timed out. Please try again.');
+      });
     if (!reply?.ok) throw new Error(reply?.error ?? 'The call request was not accepted.');
   }
 
   disconnect(): void {
+    clearInterval(this.presenceTimer);
     clearInterval(this.retryTimer);
     this.pendingIce = [];
     this.socket?.disconnect();

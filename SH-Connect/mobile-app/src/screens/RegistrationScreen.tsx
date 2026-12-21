@@ -9,10 +9,10 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { chooseProfilePhoto } from '@/services/profilePhoto';
 import { CountryCode, getCountries, getCountryCallingCode } from 'libphonenumber-js';
 import { VoxaLogo } from '@/components/VoxaLogo';

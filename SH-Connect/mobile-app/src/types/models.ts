@@ -43,6 +43,7 @@ export interface SyncedContact {
 }
 
 export interface Conversation {
+  hasStatus?: boolean;
   id: string;
   type: 'direct' | 'group';
   title: string;
@@ -63,6 +64,7 @@ export interface Conversation {
 }
 
 export interface MessageAttachment {
+  stickerId?: string;
   id: string;
   fileName: string;
   mimeType: string;
@@ -146,6 +148,7 @@ export interface BroadcastCampaignReport {
 }
 
 export interface StatusItem {
+  viewed?: boolean;
   id: string;
   userId: string;
   authorName: string;
@@ -160,6 +163,7 @@ export interface StatusItem {
 }
 
 export interface CallRecord {
+  phoneE164?: string | null;
   id: string;
   peerUserId: string;
   peerName: string;

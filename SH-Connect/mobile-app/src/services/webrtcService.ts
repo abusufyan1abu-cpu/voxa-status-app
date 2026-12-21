@@ -35,6 +35,7 @@ class WebRtcCallService {
   }
 
   async startLocalMedia(videoEnabled: boolean): Promise<MediaStream> {
+    this.isFrontCamera=true;
     this.localStream = await mediaDevices.getUserMedia({
       audio: true,
       video: videoEnabled

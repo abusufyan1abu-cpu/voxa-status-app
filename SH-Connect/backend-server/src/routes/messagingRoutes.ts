@@ -1,6 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import rateLimit from 'express-rate-limit';
 import express from 'express';
 import multer from 'multer';
@@ -10,24 +8,43 @@ import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { profilePhoto, visibleProfilePhoto } from '../services/profilePhoto.js';
 import { statusVisible } from './statusRoutes.js';
+import { dispatchBroadcast } from '../services/broadcastDispatch.js';
+import {groupManagementRouter} from './groupManagementRoutes.js';
+import {deleteOwnMessage} from '../services/messageDeletion.js';
 
 export const messagingRouter = express.Router();
 messagingRouter.use(requireAuth);
+messagingRouter.use('/groups',groupManagementRouter);
 
-fs.mkdirSync(config.mediaStorageDir, { recursive: true });
-
-const upload = multer({
-  limits: { fileSize: 50 * 1024 * 1024 },
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, config.mediaStorageDir),
-    filename: (_req, file, cb) => {
-      const safeExt = path.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, '');
-      cb(null, `${crypto.randomUUID()}${safeExt}`);
-    },
-  }),
+messagingRouter.get('/messages/pending',async(req:AuthenticatedRequest,res)=>{
+  const cursor=z.object({afterAt:z.string().datetime().optional(),afterId:z.string().uuid().optional()}).safeParse(req.query);
+  if(!cursor.success){res.status(400).json({message:'Invalid inbox cursor.'});return;}
+  const messages=await pool.query(`SELECT m.id,m.client_temp_id AS "clientTempId",m.conversation_id AS "conversationId",
+    m.sender_id AS "senderId",p.full_name AS "senderName",m.message_type AS type,'' AS body,
+    CASE WHEN m.ciphertext_envelope->>'kind'='group'
+      THEN m.ciphertext_envelope->'recipients'->$1::uuid::text ELSE m.ciphertext_envelope END AS "ciphertextEnvelope",
+    m.is_view_once AS "isViewOnce",COALESCE(opened.opened_at,m.view_once_opened_at) AS "viewOnceOpenedAt",
+    m.is_edited AS "isEdited",m.deleted_for_everyone AS "deletedForEveryone",m.expires_at AS "expiresAt",
+    m.created_at AS "createdAt",to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
+    'delivered' AS status
+    FROM messages m JOIN message_delivery_receipts receipt ON receipt.message_id=m.id AND receipt.recipient_user_id=$1
+    JOIN conversations c ON c.id=m.conversation_id JOIN user_profiles p ON p.user_id=m.sender_id
+    LEFT JOIN media_open_receipts opened ON opened.message_id=m.id AND opened.recipient_user_id=$1
+    WHERE receipt.status IN('pending','sent') AND (m.expires_at IS NULL OR m.expires_at>NOW())
+      AND (m.created_at,m.id)>($2::timestamptz,$3::uuid)
+      AND ((c.type='direct' AND $1::uuid::text=ANY(string_to_array(c.direct_pair_key,':')))
+        OR(c.type='group' AND EXISTS(SELECT 1 FROM group_members member WHERE member.group_id=c.group_id AND member.user_id=$1)))
+      AND NOT EXISTS(SELECT 1 FROM blocked_users b WHERE
+        (b.blocker_user_id=$1 AND b.blocked_user_id=m.sender_id) OR
+        (b.blocker_user_id=m.sender_id AND b.blocked_user_id=$1))
+    ORDER BY m.created_at,m.id LIMIT 200`,[
+    req.auth!.userId,cursor.data.afterAt??'1970-01-01T00:00:00.000Z',cursor.data.afterId??'00000000-0000-0000-0000-000000000000',
+  ]);
+  const last=messages.rows.at(-1);
+  res.json({messages:messages.rows,nextCursor:messages.rowCount===200?{afterAt:last.cursorAt,afterId:last.id}:null});
 });
 
-export async function isConversationMember(userId: string, conversationId: string): Promise<boolean> {
+async function isConversationMember(userId: string, conversationId: string): Promise<boolean> {
   const conv = await pool.query<{ type: string; direct_pair_key: string | null; group_id: string | null }>(
     `SELECT type, direct_pair_key, group_id FROM conversations WHERE id = $1`,
     [conversationId]
@@ -311,6 +328,22 @@ messagingRouter.post('/contacts/confirmed', async (req: AuthenticatedRequest, re
   }
 });
 
+messagingRouter.post('/contacts/save-peer',async(req:AuthenticatedRequest,res)=>{
+  const parsed=z.object({conversationId:z.string().uuid(),peerUserId:z.string().uuid()}).safeParse(req.body);
+  if(!parsed.success){res.status(400).json({message:'Choose the contact from an existing chat.'});return;}
+  const pair=[req.auth!.userId,parsed.data.peerUserId].sort().join(':');
+  const saved=await pool.query(`INSERT INTO user_contacts(owner_user_id,contact_user_id,saved_name,phone_sha256)
+    SELECT $1,u.id,p.full_name,u.phone_sha256 FROM conversations c
+      JOIN users u ON u.id=$2 JOIN user_profiles p ON p.user_id=u.id
+    WHERE c.id=$3 AND c.type='direct' AND c.direct_pair_key=$4
+      AND u.account_status='active' AND NOT EXISTS(SELECT 1 FROM blocked_users b WHERE
+        (b.blocker_user_id=$1 AND b.blocked_user_id=u.id) OR(b.blocker_user_id=u.id AND b.blocked_user_id=$1))
+    ON CONFLICT(owner_user_id,phone_sha256) DO UPDATE SET contact_user_id=excluded.contact_user_id
+    RETURNING id`,[req.auth!.userId,parsed.data.peerUserId,parsed.data.conversationId,pair]);
+  if(!saved.rowCount){res.status(403).json({message:'This contact cannot be saved from this chat.'});return;}
+  res.json({saved:true});
+});
+
 // Direct conversations & E2EE message history
 messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({ peerUserId: z.string().uuid() });
@@ -357,7 +390,13 @@ messagingRouter.post('/conversations/direct', async (req: AuthenticatedRequest, 
 
 messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => {
   const rows = await pool.query(
-    `SELECT c.id, c.type, peer.id AS "peerUserId", 0 AS "unreadCount",
+    `SELECT c.id, c.type, peer.id AS "peerUserId",
+            (SELECT COUNT(*)::int FROM messages unread JOIN message_delivery_receipts receipt ON receipt.message_id=unread.id
+             WHERE unread.conversation_id=c.id AND receipt.recipient_user_id=$1 AND receipt.read_at IS NULL
+               AND NOT unread.deleted_for_everyone AND(unread.expires_at IS NULL OR unread.expires_at>NOW())) AS "unreadCount",
+            COALESCE(g.avatar_url,${visibleProfilePhoto}) AS "avatarUrl",
+            EXISTS(SELECT 1 FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id=s.user_id
+              WHERE s.user_id=peer.id AND ${statusVisible}) AS "hasStatus",
             COALESCE(g.name, p.full_name, 'Conversation') AS title,
             c.group_id AS "groupId",
             c.disappearing_ttl_seconds AS "disappearingTtlSeconds",
@@ -369,6 +408,7 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
      LEFT JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = $1
      LEFT JOIN users peer ON c.type = 'direct' AND peer.id::text = ANY(string_to_array(c.direct_pair_key, ':')) AND peer.id <> $1
      LEFT JOIN user_profiles p ON p.user_id = peer.id
+     LEFT JOIN user_privacy_settings privacy ON privacy.user_id=p.user_id
      LEFT JOIN LATERAL (
        SELECT m.created_at FROM messages m
        WHERE m.conversation_id = c.id AND NOT m.deleted_for_everyone
@@ -393,7 +433,7 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
 
   try {
     const result = await pool.query(
-      `SELECT p.online_status, p.last_seen_at, privacy.online_scope,
+      `SELECT p.online_status, p.last_seen_at,p.presence_expires_at, privacy.online_scope,
          ${visibleProfilePhoto} AS "avatarUrl", p.full_name AS "fullName",
          CASE WHEN EXISTS (SELECT 1 FROM user_contacts uc WHERE uc.owner_user_id=$1 AND uc.contact_user_id=u.id)
            THEN u.phone_e164 END AS "phoneE164",
@@ -425,7 +465,8 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
     );
     const peer = result.rows[0];
     res.json({
-      online: peer?.online_status === 'online' && (peer.last_seen_allowed || peer.online_scope === 'everyone'),
+      online: peer?.online_status === 'online' && Date.parse(peer.presence_expires_at)>Date.now()
+        && (peer.last_seen_allowed || peer.online_scope === 'everyone'),
       lastSeenAt: peer?.last_seen_allowed ? peer.last_seen_at : null,
       profile: peer ? { avatarUrl: peer.avatarUrl, fullName: peer.fullName, phoneE164: peer.phoneE164 } : null,
       status: peer?.statusAt ? { type: peer.statusType, text: peer.statusText, createdAt: peer.statusAt } : null,
@@ -452,74 +493,70 @@ messagingRouter.get('/conversations/:id/messages', async (req: AuthenticatedRequ
   const rows = await pool.query(
     `SELECT m.id, m.client_temp_id AS "clientTempId", m.conversation_id AS "conversationId",
             m.sender_id AS "senderId", p.full_name AS "senderName",
-            m.message_type AS type, '' AS body, 'sent' AS status, m.ciphertext_envelope AS "ciphertextEnvelope",
-            m.is_view_once AS "isViewOnce", m.view_once_opened_at AS "viewOnceOpenedAt",
+            m.message_type AS type, '' AS body,
+            COALESCE((SELECT CASE WHEN BOOL_AND(r.status='read') THEN 'read'
+              WHEN BOOL_AND(r.status IN('delivered','read')) THEN 'delivered' ELSE 'sent' END
+              FROM message_delivery_receipts r WHERE r.message_id=m.id),'sent') AS status,
+            CASE WHEN m.ciphertext_envelope->>'kind'='group' AND m.sender_id<>$2::uuid
+              THEN m.ciphertext_envelope->'recipients'->$2::uuid::text ELSE m.ciphertext_envelope END AS "ciphertextEnvelope",
+            m.is_view_once AS "isViewOnce", COALESCE(opened.opened_at,m.view_once_opened_at) AS "viewOnceOpenedAt",
             m.reply_to_message_id AS "replyToMessageId", m.expires_at AS "expiresAt",
             m.is_edited AS "isEdited", m.deleted_for_everyone AS "deletedForEveryone",
             m.created_at AS "createdAt"
      FROM messages m
      JOIN user_profiles p ON p.user_id = m.sender_id
+     LEFT JOIN media_open_receipts opened ON opened.message_id=m.id AND opened.recipient_user_id=$2
      WHERE m.conversation_id = $1
        AND (m.expires_at IS NULL OR m.expires_at > NOW())
-     ORDER BY m.created_at ASC
+     ORDER BY m.created_at DESC
      LIMIT 200`,
-    [convIdCheck.data]
+    [convIdCheck.data,req.auth!.userId]
   );
-  res.json({ messages: rows.rows });
+  res.json({ messages: rows.rows.reverse() });
 });
 
-// View-Once (One-Time Photo / Video / Voice) atomic open
-messagingRouter.post('/messages/:id/view-once-open', async (req: AuthenticatedRequest, res) => {
-  const msgCheck = z.string().uuid().safeParse(req.params.id);
-  if (!msgCheck.success) {
-    res.status(400).json({ message: 'Invalid message ID.' });
-    return;
+messagingRouter.put('/conversations/:id/timer',async(req:AuthenticatedRequest,res)=>{
+  const parsed=z.object({seconds:z.union([z.literal(0),z.literal(86400),z.literal(604800),z.literal(2592000)])}).safeParse(req.body);
+  const id=z.string().uuid().safeParse(req.params.id);
+  if(!parsed.success||!id.success){res.status(400).json({message:'Choose a supported disappearing message timer.'});return;}
+  if(!await isConversationMember(req.auth!.userId,id.data)){res.sendStatus(403);return;}
+  const group=await pool.query(`SELECT g.only_admins_edit_info,ga.role FROM conversations c
+    JOIN groups g ON g.id=c.group_id LEFT JOIN group_administrators ga ON ga.group_id=g.id AND ga.user_id=$2
+    WHERE c.id=$1`,[id.data,req.auth!.userId]);
+  if(group.rows[0]?.only_admins_edit_info&&!group.rows[0]?.role){res.status(403).json({message:'Only group administrators can change this timer.'});return;}
+  await pool.query('UPDATE conversations SET disappearing_ttl_seconds=$2,updated_at=NOW() WHERE id=$1',[id.data,parsed.data.seconds]);
+  res.json({seconds:parsed.data.seconds});
+});
+
+// A recipient claims a single, short-lived download without publishing file keys to the server.
+messagingRouter.post('/messages/:id/view-once-open',async(req:AuthenticatedRequest,res)=>{
+  const id=z.string().uuid().safeParse(req.params.id);
+  if(!id.success){res.sendStatus(404);return;}
+  const message=await pool.query('SELECT conversation_id FROM messages WHERE id=$1',[id.data]);
+  if(!message.rowCount||!await isConversationMember(req.auth!.userId,message.rows[0].conversation_id)){
+    res.status(403).json({message:'This media is not available to this account.'});return;
   }
-  const msgRow = await pool.query<{ conversation_id: string; is_view_once: boolean; view_once_opened_at: Date | null }>(
-    `SELECT conversation_id, is_view_once, view_once_opened_at FROM messages WHERE id = $1`,
-    [msgCheck.data]
-  );
-  const m = msgRow.rows[0];
-  if (!m || !(await isConversationMember(req.auth!.userId, m.conversation_id))) {
-    res.status(403).json({ message: 'Forbidden message.' });
-    return;
-  }
-  if (!m.is_view_once) {
-    res.status(400).json({ message: 'Not a view-once message.' });
-    return;
-  }
-  if (m.view_once_opened_at) {
-    res.status(410).json({ message: 'View-once media already opened and expired.' });
-    return;
-  }
-  await pool.query(
-    `UPDATE messages
-     SET view_once_opened_at = NOW(), ciphertext_envelope = '{"opened":true}'::jsonb
-     WHERE id = $1 AND view_once_opened_at IS NULL`,
-    [msgCheck.data]
-  );
-  res.json({ opened: true });
+  const token=crypto.randomBytes(32).toString('hex');
+  try{
+    const opened=await pool.query(`INSERT INTO media_open_receipts(message_id,recipient_user_id,token_hash,expires_at)
+      SELECT m.id,$2,$3,NOW()+INTERVAL '60 seconds' FROM messages m
+      JOIN encrypted_media media ON media.id=m.media_id AND media.message_id=m.id
+      WHERE m.id=$1 AND m.is_view_once AND NOT m.deleted_for_everyone AND m.sender_id<>$2
+        AND media.expires_at>NOW() AND media.view_once
+        AND(m.expires_at IS NULL OR m.expires_at>NOW())
+      ON CONFLICT DO NOTHING RETURNING message_id`,[id.data,req.auth!.userId,crypto.createHash('sha256').update(token).digest('hex')]);
+    if(!opened.rowCount){res.status(410).json({message:'View Once media has already been opened or has expired.'});return;}
+    res.json({opened:true,downloadToken:token});
+  }catch{res.status(503).json({message:'Could not open this media.'});}
 });
 
 // Delete for Everyone (Sender-only enforcement)
-messagingRouter.delete('/messages/:id/for-everyone', async (req: AuthenticatedRequest, res) => {
-  const msgCheck = z.string().uuid().safeParse(req.params.id);
-  if (!msgCheck.success) {
-    res.status(400).json({ message: 'Invalid message ID.' });
-    return;
-  }
-  const updated = await pool.query<{ conversation_id: string }>(
-    `UPDATE messages
-     SET deleted_for_everyone = TRUE, ciphertext_envelope = '{"deletedForEveryone":true}'::jsonb
-     WHERE id = $1 AND sender_id = $2
-     RETURNING conversation_id`,
-    [msgCheck.data, req.auth!.userId]
-  );
-  if (!updated.rows[0]) {
-    res.status(403).json({ message: 'Only the sender can delete this message for everyone.' });
-    return;
-  }
-  res.json({ deletedForEveryone: true, conversationId: updated.rows[0].conversation_id });
+messagingRouter.delete('/messages/:id/for-everyone',async(req:AuthenticatedRequest,res)=>{
+  try{
+    const removed=await deleteOwnMessage(req.app.get('io'),req.auth!.userId,req.params.id);
+    if(!removed){res.status(403).json({message:'Only the sender can delete this message for everyone.'});return;}
+    res.json({deletedForEveryone:true});
+  }catch{res.status(503).json({message:'Could not delete this message. Please retry.'});}
 });
 
 // Groups (1,000-member limit + backend admin RBAC + sender key epoch rotation)
@@ -529,6 +566,7 @@ messagingRouter.post('/groups', async (req: AuthenticatedRequest, res) => {
     description: z.string().max(500).optional().default(''),
     onlyAdminsCanSend: z.boolean().optional().default(false),
     memberIds: z.array(z.string().uuid()).max(999).optional().default([]),
+    avatarUrl:profilePhoto.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -540,9 +578,9 @@ messagingRouter.post('/groups', async (req: AuthenticatedRequest, res) => {
   try {
     await client.query('BEGIN');
     const gRes = await client.query<{ id: string }>(
-      `INSERT INTO groups (name, description, owner_user_id, max_members, only_admins_can_send)
-       VALUES ($1, $2, $3, 1000, $4) RETURNING id`,
-      [parsed.data.name, parsed.data.description, req.auth!.userId, parsed.data.onlyAdminsCanSend]
+      `INSERT INTO groups (name, description, owner_user_id, max_members, only_admins_can_send,avatar_url)
+       VALUES ($1, $2, $3, 1000, $4,$5) RETURNING id`,
+      [parsed.data.name, parsed.data.description, req.auth!.userId, parsed.data.onlyAdminsCanSend,parsed.data.avatarUrl??null]
     );
     const groupId = gRes.rows[0].id;
 
@@ -666,7 +704,9 @@ messagingRouter.post('/groups/:groupId/invite', async (req: AuthenticatedRequest
   }
 
   const adminCheck = await pool.query(
-    `SELECT 1 FROM group_administrators WHERE group_id = $1 AND user_id = $2`,
+    `SELECT 1 FROM groups g JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
+      LEFT JOIN group_administrators ga ON ga.group_id=g.id AND ga.user_id=$2
+      WHERE g.id=$1 AND (ga.user_id IS NOT NULL OR NOT g.only_admins_add_members)`,
     [req.params.groupId, req.auth!.userId]
   );
   if (!adminCheck.rows[0]) {
@@ -988,82 +1028,7 @@ messagingRouter.post('/broadcasts/lists/:listId/import', async (req: Authenticat
   res.json({ added: parsed.data.contacts.length, registeredMatches });
 });
 
-messagingRouter.post('/broadcasts/lists/:listId/send', async (req: AuthenticatedRequest, res) => {
-  const schema = z.object({
-    type: z.enum(['text', 'image', 'video', 'audio', 'voice', 'document']).default('text'),
-    envelopesByRecipient: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-    ciphertextPayload: z.record(z.string(), z.unknown()).optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success || (!parsed.data.envelopesByRecipient && !parsed.data.ciphertextPayload)) {
-    res.status(400).json({
-      message: 'End-to-end encrypted ciphertext envelopes are required; plaintext broadcast bodies are rejected.',
-    });
-    return;
-  }
-
-  const ownerCheck = await pool.query(
-    `SELECT 1 FROM broadcast_lists WHERE id = $1 AND owner_user_id = $2`,
-    [req.params.listId, req.auth!.userId]
-  );
-  if (!ownerCheck.rows[0]) {
-    res.status(404).json({ message: 'Broadcast list not found.' });
-    return;
-  }
-
-  const eligibleRes = await pool.query<{ recipient_user_id: string }>(
-    `SELECT DISTINCT br.recipient_user_id
-     FROM broadcast_recipients br
-     JOIN users u ON u.id = br.recipient_user_id
-     LEFT JOIN recipient_consent rc ON rc.sender_user_id = $2 AND rc.recipient_user_id = br.recipient_user_id
-     WHERE br.broadcast_list_id = $1
-       AND br.recipient_user_id IS NOT NULL
-       AND u.account_status = 'active'
-       AND COALESCE(rc.consent_status, 'opted_in') = 'opted_in'
-       AND NOT EXISTS(
-         SELECT 1 FROM blocked_users b
-         WHERE (b.blocker_user_id = br.recipient_user_id AND b.blocked_user_id = $2)
-            OR (b.blocker_user_id = $2 AND b.blocked_user_id = br.recipient_user_id)
-       )`,
-    [req.params.listId, req.auth!.userId]
-  );
-
-  const campaignRes = await pool.query<{ id: string }>(
-    `INSERT INTO broadcast_campaigns (
-      broadcast_list_id, owner_user_id, message_type, encrypted_payload, total_eligible
-    ) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-    [
-      req.params.listId,
-      req.auth!.userId,
-      parsed.data.type,
-      JSON.stringify({ e2ee: true, version: 1 }),
-      eligibleRes.rows.length,
-    ]
-  );
-  const campaignId = campaignRes.rows[0].id;
-
-  for (const row of eligibleRes.rows) {
-    const envelope =
-      parsed.data.envelopesByRecipient?.[row.recipient_user_id] || parsed.data.ciphertextPayload;
-
-    await pool.query(
-      `INSERT INTO broadcast_delivery_records (campaign_id, recipient_user_id, status)
-       VALUES ($1, $2, 'pending')`,
-      [campaignId, row.recipient_user_id]
-    );
-
-    const { broadcastQueue } = await import('../services/broadcastQueue.js');
-    await broadcastQueue.add('dispatch-one', {
-      campaignId,
-      ownerUserId: req.auth!.userId,
-      recipientUserId: row.recipient_user_id,
-      messageType: parsed.data.type,
-      ciphertextEnvelope: envelope,
-    });
-  }
-
-  res.status(202).json({ campaignId, totalEligible: eligibleRes.rows.length });
-});
+messagingRouter.post('/broadcasts/lists/:listId/send', dispatchBroadcast);
 
 messagingRouter.get('/broadcasts/lists/:listId/reports', async (req: AuthenticatedRequest, res) => {
   const reports = await pool.query(
@@ -1123,17 +1088,36 @@ messagingRouter.get('/calls/history', async (req: AuthenticatedRequest, res) => 
     `SELECT ch.id,
             CASE WHEN ch.caller_user_id = $1 THEN ch.callee_user_id ELSE ch.caller_user_id END AS "peerUserId",
             p.full_name AS "peerName", ${visibleProfilePhoto} AS "peerAvatar",
+            CASE WHEN EXISTS(SELECT 1 FROM user_contacts known WHERE known.owner_user_id=$1 AND known.contact_user_id=u.id)
+              THEN u.phone_e164 END AS "phoneE164",
             ch.call_type AS "callType",
             CASE WHEN ch.caller_user_id = $1 THEN 'outgoing' ELSE 'incoming' END AS direction,
             ch.outcome, ch.duration_seconds AS "durationSeconds", ch.started_at AS "startedAt"
      FROM call_history ch
      JOIN user_profiles p ON p.user_id = CASE WHEN ch.caller_user_id = $1 THEN ch.callee_user_id ELSE ch.caller_user_id END
+     JOIN users u ON u.id=p.user_id
      LEFT JOIN user_privacy_settings privacy ON privacy.user_id=p.user_id
-     WHERE ch.caller_user_id = $1 OR ch.callee_user_id = $1
+     WHERE (ch.caller_user_id = $1 OR ch.callee_user_id = $1) AND NOT ($1=ANY(ch.hidden_for))
      ORDER BY ch.started_at DESC LIMIT 100`,
     [req.auth!.userId]
   );
   res.json({ calls: rows.rows });
+});
+
+messagingRouter.delete('/calls/history',async(req:AuthenticatedRequest,res)=>{
+  await pool.query(`UPDATE call_history SET hidden_for=array_append(hidden_for,$1::uuid)
+    WHERE (caller_user_id=$1 OR callee_user_id=$1) AND NOT($1=ANY(hidden_for))`,[req.auth!.userId]);
+  res.json({cleared:true});
+});
+
+messagingRouter.get('/calls/incoming',async(req:AuthenticatedRequest,res)=>{
+  const calls=await pool.query(`SELECT pc.offer,pc.caller_ice FROM pending_calls pc
+    WHERE pc.callee_user_id=$1 AND pc.expires_at>NOW() AND NOT EXISTS(
+      SELECT 1 FROM blocked_users b WHERE
+       (b.blocker_user_id=$1 AND b.blocked_user_id=pc.caller_user_id) OR
+       (b.blocker_user_id=pc.caller_user_id AND b.blocked_user_id=$1))
+    ORDER BY pc.expires_at DESC LIMIT 1`,[req.auth!.userId]);
+  res.json({calls:calls.rows});
 });
 
 // Safety: Block & Report
@@ -1173,6 +1157,7 @@ messagingRouter.put('/devices/push-token', async (req: AuthenticatedRequest, res
     res.status(400).json({ message: 'Invalid FCM token payload.' });
     return;
   }
+  if(parsed.data.deviceId!==req.auth!.deviceId){res.status(403).json({message:'This token belongs to another device.'});return;}
   await pool.query(
     `INSERT INTO notification_tokens (user_id, device_id, fcm_token)
      VALUES ($1, $2, $3)
@@ -1182,21 +1167,39 @@ messagingRouter.put('/devices/push-token', async (req: AuthenticatedRequest, res
   res.json({ updated: true });
 });
 
-// Encrypted blob upload endpoint (file bytes are pre-encrypted client-side with AES-256-GCM)
-messagingRouter.post('/media/upload', upload.single('file'), async (req: AuthenticatedRequest, res) => {
-  if (!req.file) {
-    res.status(400).json({ message: 'No encrypted blob attached.' });
-    return;
-  }
-  const resolved = path.resolve(req.file.path);
-  if (!resolved.startsWith(config.mediaStorageDir + path.sep)) {
-    res.status(400).json({ message: 'Invalid storage path.' });
-    return;
-  }
-  res.status(201).json({
-    storageKey: req.file.filename,
-    fileName: req.file.originalname,
-    mimeType: 'application/octet-stream',
-    sizeBytes: req.file.size,
+// Media stays encrypted in temporary storage. Only conversation members can retrieve it.
+const encryptedUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:20*1024*1024,files:1,fields:1}});
+messagingRouter.post('/media/upload',(req,res,next)=>{
+  encryptedUpload.single('file')(req,res,error=>{
+    if (error) {res.status(400).json({message:'Choose a file up to 20 MB.'}); return;}
+    next();
   });
+},async(req:AuthenticatedRequest,res)=>{
+  const conversation=z.string().uuid().safeParse(req.body?.conversationId);
+  if (!conversation.success || !req.file?.buffer || !await isConversationMember(req.auth!.userId,conversation.data)) {
+    res.status(403).json({message:'Select a conversation you belong to.'});
+    return;
+  }
+  try {
+    const saved=await pool.query('INSERT INTO encrypted_media(owner_user_id,conversation_id,ciphertext) VALUES($1,$2,$3) RETURNING id',
+      [req.auth!.userId,conversation.data,req.file.buffer]);
+    res.status(201).json({storageKey:saved.rows[0].id,remoteUrl:'/api/v1/media/'+saved.rows[0].id,sizeBytes:req.file.size});
+  } catch {res.status(503).json({message:'Media upload failed. Please retry.'});}
+});
+
+messagingRouter.get('/media/:id',async(req:AuthenticatedRequest,res)=>{
+  const id=z.string().uuid().safeParse(req.params.id);
+  if (!id.success) {res.sendStatus(404); return;}
+  const media=await pool.query('SELECT conversation_id,ciphertext,view_once,message_id,owner_user_id FROM encrypted_media WHERE id=$1 AND expires_at>NOW()',[id.data]);
+  const row=media.rows[0];
+  if (!row || !await isConversationMember(req.auth!.userId,row.conversation_id)) {res.sendStatus(404); return;}
+  if(row.view_once&&row.owner_user_id!==req.auth!.userId){
+    const token=req.header('x-voxa-view-token');
+    if(!token||!/^[a-f0-9]{64}$/.test(token)){res.status(403).json({message:'Open this View Once message from its chat.'});return;}
+    const access=await pool.query(`UPDATE media_open_receipts SET used=TRUE WHERE message_id=$1 AND recipient_user_id=$2
+      AND token_hash=$3 AND NOT used AND expires_at>NOW() RETURNING message_id`,
+      [row.message_id,req.auth!.userId,crypto.createHash('sha256').update(token).digest('hex')]);
+    if(!access.rowCount){res.status(410).json({message:'View Once media is no longer available.'});return;}
+  }
+  res.set('Cache-Control','private, no-store').type('application/octet-stream').send(row.ciphertext);
 });
