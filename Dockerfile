@@ -13,6 +13,7 @@ ENV NODE_ENV=production PORT=10000 MEDIA_STORAGE_DIR=/app/var/media BACKUP_DIR=/
 ENV VOXA_DATABASE_SCHEMA_FILE=/app/database/schema.sql
 WORKDIR /app
 COPY SH-Connect/database/schema.sql /app/database/schema.sql
+COPY SH-Connect/database/migrations /app/database/migrations
 COPY --from=build /src/SH-Connect/backend-server/package.json ./
 COPY --from=build /src/SH-Connect/backend-server/node_modules ./node_modules
 COPY --from=build /src/SH-Connect/backend-server/dist ./dist

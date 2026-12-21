@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
@@ -52,7 +54,12 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   pool.options.max = 1;
   const {applySchema} = await import('../src/db/applySchema.js');
   const {createSocketServer} = await import('../src/socket/socketServer.js');
-  await applySchema(pool, schemaFile);
+  // Deployment relocates the schema and migrations away from the source tree.
+  const packagedDatabase = await mkdtemp(join(tmpdir(), 'voxa-schema-'));
+  t.after(() => rm(packagedDatabase, {recursive:true,force:true}));
+  await cp(schemaFile, join(packagedDatabase, 'schema.sql'));
+  await cp(new URL('../../database/migrations/', import.meta.url), join(packagedDatabase, 'migrations'), {recursive:true});
+  await applySchema(pool, join(packagedDatabase, 'schema.sql'));
   await applySchema(pool, schemaFile);
   assert.equal((await pool.query('SELECT 1 FROM email_verifications WHERE verification_session_id = $1', [preservedSession])).rowCount, 1);
   const app = express();
