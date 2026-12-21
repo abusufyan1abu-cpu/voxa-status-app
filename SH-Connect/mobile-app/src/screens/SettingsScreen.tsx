@@ -17,6 +17,7 @@ import {
 import { BubbleInput as TextInput } from '@/components/BubbleInput';
 import {
   Bell,
+  ChevronLeft,
   ChevronRight,
   Database,
   HelpCircle,
@@ -28,6 +29,7 @@ import {
   Megaphone,
   MessageSquare,
   Palette,
+  Users,
 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
@@ -45,6 +47,8 @@ import { clearDownloadedMedia } from '@/services/mediaService';
 interface Props {
   navigation: {
     navigate: (screen: string, params?: Record<string, unknown>) => void;
+    canGoBack: () => boolean;
+    goBack: () => void;
     setOptions: (options: { headerShown: boolean }) => void;
   };
 }
@@ -79,6 +83,11 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const goBackSection = useCallback(() => {
     updateSection(sectionHistory.current.pop() ?? 'main');
   }, []);
+  const goBack = useCallback(() => {
+    if (section !== 'main') goBackSection();
+    else if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate('Chats');
+  }, [navigation, section, goBackSection]);
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [sessions, setSessions] = useState<ConnectedDeviceSession[]>([]);
   const [usernameDraft, setUsernameDraft] = useState(user?.username || '');
@@ -107,19 +116,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   }, []);
 
   useLayoutEffect(() => {
-    navigation.setOptions({ headerShown: section === 'main' });
-  }, [navigation, section]);
+    // Settings and its sections render their own visible Back control.
+    navigation.setOptions({ headerShown: false });
+  }, [navigation]);
 
   useFocusEffect(
     useCallback(() => {
       if (section === 'linked_devices') void loadSessions();
-      if (section === 'main') return;
       const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-        goBackSection();
+        goBack();
         return true;
       });
       return () => listener.remove();
-    }, [loadSessions, section, goBackSection])
+    }, [loadSessions, section, goBack])
   );
 
   useEffect(() => {
@@ -173,7 +182,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <TouchableOpacity
           onPress={async () => {
@@ -251,8 +260,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
       <ScrollView
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
-        <TouchableOpacity onPress={() => setSection('privacy')} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Privacy</Text>
+        <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface, marginBottom: 14 }]}>
           {timers.map((t) => (
@@ -309,7 +318,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
           <TouchableOpacity onPress={() => setSection('privacy_last_seen')} style={styles.row}>
@@ -389,7 +398,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <View
           style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 10 }]}
@@ -488,7 +497,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back</Text>
         </TouchableOpacity>
         <View
           style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 12 }]}
@@ -519,8 +528,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   if (section === 'other') {
     const options = [
-      ['Groups', () => navigation.navigate('GroupsList')],
-      ['Broadcasts', () => navigation.navigate('BroadcastsList')],
       ['Appearance', () => setSection('appearance')],
       ['About VOXA', () => setSection('about')],
       ['Help and support', () => navigation.navigate('Legal', { doc: 'support' })],
@@ -530,7 +537,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
           {options.map(([label, action]) => (
@@ -550,7 +557,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back</Text>
         </TouchableOpacity>
         <View
           style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 12 }]}
@@ -576,7 +583,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald }}>‹ Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald }}>‹ Back</Text>
         </TouchableOpacity>
         <View
           style={[styles.card, { backgroundColor: theme.colors.surface, padding: 16, gap: 14 }]}
@@ -606,7 +613,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
           <View style={styles.row}>
@@ -628,7 +635,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
       >
         <TouchableOpacity onPress={goBackSection} style={styles.backLink}>
-          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>← Back to Settings</Text>
+          <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>‹ Back</Text>
         </TouchableOpacity>
         <View style={[styles.card, { backgroundColor: theme.colors.surface, padding: 18 }]}>
           <Text
@@ -686,6 +693,16 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     danger?: boolean;
   }> = [
     {
+      label: 'Groups',
+      icon: <Users size={18} color={theme.colors.emerald} />,
+      onPress: () => navigation.navigate('GroupsList'),
+    },
+    {
+      label: 'Broadcasts',
+      icon: <Megaphone size={18} color={theme.colors.emerald} />,
+      onPress: () => navigation.navigate('BroadcastsList'),
+    },
+    {
       label: 'Account',
       icon: <KeyRound size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('account'),
@@ -732,7 +749,15 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     <ScrollView
       contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
     >
-      <Text style={[styles.brandTop, { color: theme.colors.emerald }]}>VOXA</Text>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        onPress={goBack}
+        style={styles.mainBack}
+      >
+        <ChevronLeft size={24} color={theme.colors.emerald} />
+        <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>Back</Text>
+      </TouchableOpacity>
       <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Settings</Text>
 
       <TouchableOpacity
@@ -789,7 +814,8 @@ const styles = StyleSheet.create({
   container: { flexGrow: 1, padding: 14 },
   brandTop: { fontSize: 15, fontWeight: '800', letterSpacing: 0.5, marginTop: 4 },
   pageTitle: { fontSize: 26, fontWeight: '800', marginTop: 2, marginBottom: 14 },
-  backLink: { marginBottom: 12 },
+  backLink: { minHeight: 44, justifyContent: 'center', marginBottom: 8 },
+  mainBack: { minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingRight: 12 },
   sectionHead: { fontSize: 14, fontWeight: '700', marginBottom: 8 },
   profileRow: {
     flexDirection: 'row',

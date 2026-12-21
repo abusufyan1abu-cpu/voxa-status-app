@@ -79,7 +79,7 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <View style={styles.headerRow}>
-        <Text style={[styles.brandText, { color: theme.colors.emerald }]}>VOXA</Text>
+        <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Chats</Text>
         <TouchableOpacity
           onPress={() => navigation.navigate('Contacts')}
           style={[styles.plusBtn, { backgroundColor: theme.colors.surface }]}
@@ -87,7 +87,6 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
           <Plus size={20} color={theme.colors.textPrimary} />
         </TouchableOpacity>
       </View>
-      <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Chats</Text>
 
       {!isOnline && (
         <View style={[styles.offlineBar, { backgroundColor: theme.colors.surfaceSecondary }]}>
@@ -185,7 +184,7 @@ const styles = StyleSheet.create({
     paddingTop: 14,
   },
   brandText: { fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
-  pageTitle: { fontSize: 26, fontWeight: '800', paddingHorizontal: 16, marginTop: 2, marginBottom: 8 },
+  pageTitle: { fontSize: 26, fontWeight: '800', marginTop: 2, marginBottom: 8 },
   plusBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   offlineBar: {
     flexDirection: 'row',

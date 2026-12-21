@@ -5,7 +5,8 @@ The owner paused the large requirements batch to package the changes prepared so
 ## Active source and build
 
 - Work from this repository and its SH-Connect Android project.
-- Current source version is 1.0.6 with Android versionCode 7.
+- Current source version is 1.0.7 with Android versionCode 8; its final APK verification must be recorded separately.
+- Version 1.0.6 APK was exported and emulator installation/cold launch passed. Its deployed backend was corrected in commit 932d5a3 to include and correctly locate database migrations; the new live health response is healthy. A real email OTP request succeeded but the disposable mailbox did not receive the code, so production OTP sign-in was not signed off.
 - The previously exported 1.0.5 APK predates this batch.
 - Standard Android builds must apply plugins/withVoxaCallControls.js. Its tracked Kotlin source is in mobile-app/native/android.
 - The package contains original VOXA artwork and six original vector stickers.
@@ -13,6 +14,9 @@ The owner paused the large requirements batch to package the changes prepared so
 
 ## Owner decisions
 
+- Latest UI instruction overrides the earlier bottom-navigation layout: put Chats, Calls, Status and Settings at the TOP immediately beneath the VOXA name.
+- Groups and Broadcasts must be directly visible on the MAIN Settings page, not hidden inside Other Settings. Keep their existing real list/detail/create behavior.
+- Settings needs a visible Back button; Android Back and on-screen Back must follow the prior page, including nested Settings history.
 - Defer Firebase until the other work is reviewed.
 - Firebase setup was not confirmed. Google sign-in failed even after the owner completed two-step verification.
 - The owner explicitly approved OpenStreetMap for displaying the selected/current map area.
@@ -22,7 +26,7 @@ The owner paused the large requirements batch to package the changes prepared so
 
 ## Source changes prepared
 
-- Four main tabs and secondary groups/broadcasts under Settings.
+- Four main tabs at the top under the VOXA brand, with selected-tab styling; groups/broadcasts are the first two main Settings options.
 - Contacts plus menu, contact pictures, profile editing and contact-sharing actions.
 - Persistent three-chat pin limit, day-aware timestamps and active status rings.
 - Status avatar/add controls, viewed rings and bottom media caption field.

@@ -1,7 +1,8 @@
 import React from 'react';
 import type { ComponentProps } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { socketService } from '@/services/socketClient';
 import { useNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
@@ -67,44 +68,51 @@ function BackButton({ onPress, color }: { onPress: () => void; color: string }) 
   );
 }
 
-function MainTabs() {
+function TopNavigation({ state, navigation, descriptors }: BottomTabBarProps) {
   const { theme } = useAppTheme();
+  return (
+    <SafeAreaView edges={['top', 'left', 'right']} style={{ backgroundColor: theme.colors.surface }}>
+      <View style={tabStyles.brandRow}>
+        {state.routes[state.index].name !== 'Settings' && navigation.canGoBack() && (
+          <BackButton color={theme.colors.emerald} onPress={() => navigation.goBack()} />
+        )}
+        <Text style={[tabStyles.brand, { color: theme.colors.emerald }]}>VOXA</Text>
+      </View>
+      <View style={[tabStyles.tabs, { borderBottomColor: theme.colors.border }]}>
+        {state.routes.map((route, index) => {
+          const selected = state.index === index;
+          const Icon = tabIcons[route.name as keyof typeof tabIcons];
+          const color = selected ? '#FFFFFF' : theme.colors.textSecondary;
+          return (
+            <Pressable
+              key={route.key}
+              accessibilityRole="tab"
+              accessibilityLabel={descriptors[route.key].options.tabBarAccessibilityLabel ?? route.name}
+              accessibilityState={{ selected }}
+              onPress={() => {
+                const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+                if (!selected && !event.defaultPrevented) navigation.navigate(route.name, route.params);
+              }}
+              onLongPress={() => navigation.emit({ type: 'tabLongPress', target: route.key })}
+              style={[tabStyles.tab, { backgroundColor: selected ? '#087462' : theme.colors.surfaceSecondary }]}
+            >
+              <Icon size={18} color={color} strokeWidth={selected ? 2.4 : 1.8} />
+              <Text numberOfLines={1} style={[tabStyles.label, { color }]}>{route.name}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </SafeAreaView>
+  );
+}
 
+function MainTabs() {
   return (
     <Tab.Navigator
       initialRouteName="Chats"
       backBehavior="fullHistory"
-      screenOptions={({ navigation, route }) => ({
-        headerShown: route.name !== 'Chats' || navigation.canGoBack(),
-        headerStyle: { backgroundColor: theme.colors.surface },
-        headerTintColor: theme.colors.textPrimary,
-        headerLeft: () =>
-          navigation.canGoBack() ? (
-            <BackButton color={theme.colors.textPrimary} onPress={() => navigation.goBack()} />
-          ) : null,
-        tabBarStyle: {
-          backgroundColor: theme.colors.surface,
-          borderTopColor: theme.colors.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          paddingTop: 4,
-        },
-        tabBarActiveTintColor: theme.colors.emerald,
-        tabBarInactiveTintColor: theme.colors.textSecondary,
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '600' },
-        tabBarIcon: ({ color, focused }) => {
-          const Icon = tabIcons[route.name as keyof typeof tabIcons];
-          return (
-            <View
-              style={[
-                tabStyles.icon,
-                focused && { backgroundColor: theme.colors.surfaceSecondary },
-              ]}
-            >
-              <Icon size={23} strokeWidth={focused ? 2.5 : 1.8} color={color} />
-            </View>
-          );
-        },
-      })}
+      tabBar={(props) => <TopNavigation {...props} />}
+      screenOptions={{ headerShown: false, tabBarPosition: 'top' }}
     >
       <Tab.Screen
         name="Chats"
@@ -316,5 +324,9 @@ export const RootNavigator: React.FC = () => {
 };
 
 const tabStyles = StyleSheet.create({
-  icon: { width: 54, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  brandRow: { minHeight: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' },
+  brand: { fontSize: 24, fontWeight: '800', letterSpacing: 1 },
+  tabs: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, minHeight: 48, borderRadius: 17, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
+  label: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
 });
