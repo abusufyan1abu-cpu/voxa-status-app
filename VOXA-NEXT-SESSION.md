@@ -18,6 +18,7 @@ The owner paused the large requirements batch to package the changes prepared so
 - Latest UI instruction overrides the earlier bottom-navigation layout: put Chats, Calls, Status and Settings at the TOP immediately beneath the VOXA name.
 - Groups and Broadcasts must be directly visible on the MAIN Settings page, not hidden inside Other Settings. Keep their existing real list/detail/create behavior.
 - Settings needs a visible Back button; Android Back and on-screen Back must follow the prior page, including nested Settings history.
+- Status composer follows the owner's latest three screenshot references: compact camera/text actions beside own status, full media preview, bottom caption pill and audience/send controls; centered text entry with automatic keyboard focus and selectable background colors. Preserve actual audience enforcement. Do not add nonfunctional reference toolbar icons. APK building remains paused until requested.
 - Defer Firebase until the other work is reviewed.
 - Firebase setup was not confirmed. Google sign-in failed even after the owner completed two-step verification.
 - The owner explicitly approved OpenStreetMap for displaying the selected/current map area.
@@ -46,6 +47,8 @@ The owner paused the large requirements batch to package the changes prepared so
 - Server cleanup removes expired data, delivered encrypted copies after a grace period and undelivered encrypted copies after the approved seven days.
 
 ## Checks and limits
+
+Status editor component interaction checks passed in `../.voxa-ui-check/status-check.cjs`: autofocus configuration and keyboard avoidance, empty-text guard, background/API payload, photo caption retention through audience changes, multipart file/audience payload, camera permission handling, video-mode selection and editor Back. These use mocked platform/picker/network dependencies and are not physical keyboard/layout or live delivery tests. Mobile typecheck and the backend status text/photo/video audience-and-media integration test passed. No new APK was built or installed for these changes.
 
 Local regression tests cover email/session flows, contacts, privacy, status, groups, QR linking, WebSocket transport and receipts. Broadcast cases cover 2, 5 and 10 database recipients, duplicate prevention and authorization. These are local regression tests with opaque encrypted transport fixtures.
 
