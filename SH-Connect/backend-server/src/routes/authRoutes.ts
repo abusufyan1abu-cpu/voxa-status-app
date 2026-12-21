@@ -67,7 +67,7 @@ authRouter.post('/email-otp/verify', async (req, res) => {
     }
     const existing = await client.query(
       `SELECT u.id, u.phone_e164 AS "phoneE164", u.username, u.email, u.email_verified AS "emailVerified",
-              u.account_status, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl",
+              u.account_status, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl", p.links,
               p.privacy_last_seen AS "privacyLastSeen", p.privacy_avatar AS "privacyAvatar",
               p.privacy_status AS "privacyStatus"
        FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
@@ -210,6 +210,7 @@ authRouter.post('/register', async (req, res) => {
         username: parsed.data.username,
         bio: parsed.data.bio,
         avatarUrl: parsed.data.avatarUrl ?? null,
+        links: [],
         onlineStatus: 'online',
         privacyLastSeen: 'contacts',
         privacyAvatar: 'everyone',

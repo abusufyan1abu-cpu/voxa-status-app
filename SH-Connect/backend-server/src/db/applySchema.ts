@@ -21,7 +21,7 @@ export async function applySchema(pool: Pool, schemaFile: string | URL): Promise
       await client.query(sql);
       await client.query('INSERT INTO voxa_schema_migrations (version) VALUES ($1)', ['voxa-baseline-1']);
     }
-    for (const version of ['002_status_audience_and_media','003_encrypted_media','004_pending_calls','005_presence_expiry','006_group_management','007_view_once_media']) {
+    for (const version of ['002_status_audience_and_media','003_encrypted_media','004_pending_calls','005_presence_expiry','006_group_management','007_view_once_media','008_profile_links']) {
       const applied=await client.query('SELECT 1 FROM voxa_schema_migrations WHERE version=$1',[version]);
       if (applied.rowCount) continue;
       const schemaPath = schemaFile instanceof URL ? fileURLToPath(schemaFile) : schemaFile;

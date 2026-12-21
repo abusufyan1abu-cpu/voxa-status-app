@@ -204,7 +204,7 @@ messagingRouter.get('/keys/bundle/:userId', async (req: AuthenticatedRequest, re
 messagingRouter.get('/profile/me', async (req: AuthenticatedRequest, res) => {
   const result = await pool.query(
     `SELECT u.id, u.phone_e164 AS "phoneE164", u.email, u.email_verified AS "emailVerified",
-            u.username, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl",
+            u.username, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl", p.links,
             p.online_status AS "onlineStatus", p.last_seen_at AS "lastSeenAt",
             p.privacy_last_seen AS "privacyLastSeen", p.privacy_avatar AS "privacyAvatar",
             p.privacy_status AS "privacyStatus"
@@ -222,6 +222,15 @@ messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {
     username: z.string().regex(/^[a-z0-9_]{3,40}$/).optional(),
     bio: z.string().max(500).optional(),
     avatarUrl: profilePhoto.nullable().optional(),
+    links: z.array(z.object({
+      title: z.string().trim().max(60).default(''),
+      url: z.string().trim().max(2048).url().refine(value => {
+        try {
+          const url = new URL(value);
+          return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+        } catch { return false; }
+      }, 'Use a valid http or https website link.'),
+    })).max(5).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -229,23 +238,34 @@ messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  if (parsed.data.username) {
-    await pool.query(`UPDATE users SET username = $1, updated_at = NOW() WHERE id = $2`, [
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (parsed.data.username) {
+      await client.query(`UPDATE users SET username = $1, updated_at = NOW() WHERE id = $2`, [
       parsed.data.username,
       req.auth!.userId,
-    ]);
-  }
-  await pool.query(
+      ]);
+    }
+    await client.query(
     `UPDATE user_profiles
      SET full_name = COALESCE($1, full_name),
          bio = COALESCE($2, bio),
          avatar_url = CASE WHEN $4 THEN $5 ELSE avatar_url END,
+         links = COALESCE($6::jsonb, links),
          updated_at = NOW()
      WHERE user_id = $3`,
     [parsed.data.fullName ?? null, parsed.data.bio ?? null, req.auth!.userId,
-      parsed.data.avatarUrl !== undefined, parsed.data.avatarUrl ?? null]
-  );
-  res.json({ updated: true });
+      parsed.data.avatarUrl !== undefined, parsed.data.avatarUrl ?? null,
+      parsed.data.links === undefined ? null : JSON.stringify(parsed.data.links)]
+    );
+    await client.query('COMMIT');
+    res.json({ updated: true, linksSaved: parsed.data.links !== undefined });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    res.status((error as {code?:string}).code === '23505' ? 409 : 503).json({message:
+      (error as {code?:string}).code === '23505' ? 'This username is already in use.' : 'Could not save your profile. Try again.'});
+  } finally { client.release(); }
 });
 
 // Discovery never grants status access. Save an account explicitly after checking its identity.

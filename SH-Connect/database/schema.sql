@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   full_name VARCHAR(120) NOT NULL,
   bio VARCHAR(500) NOT NULL DEFAULT '',
   avatar_url TEXT,
+  links JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(links) = 'array' AND jsonb_array_length(links) <= 5),
   online_status VARCHAR(16) NOT NULL DEFAULT 'offline',
   last_seen_at TIMESTAMPTZ,
   privacy_last_seen VARCHAR(16) NOT NULL DEFAULT 'contacts' CHECK (privacy_last_seen IN ('everyone', 'contacts', 'nobody')),

@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import {BubbleInput as TextInput} from '@/components/BubbleInput';
-import { Megaphone, MessageSquarePlus, MoreVertical, Pin, Search, Users, WifiOff } from 'lucide-react-native';
+import { Megaphone, MessageSquarePlus, MoreVertical, Pin, Search, Settings as SettingsIcon, Users, WifiOff } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/services/apiClient';
@@ -247,6 +247,10 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
             <Pressable accessibilityRole="menuitem" accessibilityLabel="New broadcast" style={styles.menuItem}
               onPress={()=>{setMenuOpen(false);navigation.navigate('BroadcastsList',{create:true});}}>
               <Megaphone size={19} color={theme.colors.emerald}/><Text style={{color:theme.colors.textPrimary}}>New broadcast</Text>
+            </Pressable>
+            <Pressable accessibilityRole="menuitem" accessibilityLabel="Settings" style={styles.menuItem}
+              onPress={()=>{setMenuOpen(false);navigation.navigate('Settings');}}>
+              <SettingsIcon size={19} color={theme.colors.emerald}/><Text style={{color:theme.colors.textPrimary}}>Settings</Text>
             </Pressable>
           </View>
         </Pressable>

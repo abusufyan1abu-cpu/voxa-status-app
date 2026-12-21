@@ -306,7 +306,7 @@ export const RootNavigator: React.FC = () => {
             <Stack.Screen
               name="Profile"
               component={ProfileScreen}
-              options={{ title: 'Edit Profile' }}
+              options={{ title: 'Profile' }}
             />
             <Stack.Screen
               name="DeviceLinkScanner"

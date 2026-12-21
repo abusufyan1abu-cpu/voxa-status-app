@@ -22,6 +22,7 @@ export interface UserProfile {
   fullName: string;
   username: string;
   avatarUrl?: string | null;
+  links?: Array<{title:string;url:string}>;
   bio: string;
   onlineStatus: 'online' | 'offline';
   lastSeenAt?: string | null;
