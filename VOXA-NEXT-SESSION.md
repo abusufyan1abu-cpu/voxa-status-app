@@ -5,7 +5,8 @@ The owner paused the large requirements batch to package the changes prepared so
 ## Active source and build
 
 - Work from this repository and its SH-Connect Android project.
-- Current source version is 1.0.7 with Android versionCode 8; its final APK verification must be recorded separately.
+- Current source version is 1.0.7 with Android versionCode 8. The owner explicitly stopped APK building to review further changes first. The running build was interrupted; do NOT resume building, install, or represent a 1.0.7 APK as ready until the owner requests it.
+- Component-level interaction checks passed for main Settings Groups/Broadcasts links, visible Back/history/fallback, all seven Settings categories, nested privacy/timer/device navigation and Android Back callbacks. Top-tab order, selected state, navigation callbacks/event cancellation and full-history configuration also passed. These checks used the real TSX components with mocked platform/navigation dependencies in `../.voxa-ui-check/check.cjs`; they are not physical-device or real-backend verification. Mobile TypeScript check passed.
 - Version 1.0.6 APK was exported and emulator installation/cold launch passed. Its deployed backend was corrected in commit 932d5a3 to include and correctly locate database migrations; the new live health response is healthy. A real email OTP request succeeded but the disposable mailbox did not receive the code, so production OTP sign-in was not signed off.
 - The previously exported 1.0.5 APK predates this batch.
 - Standard Android builds must apply plugins/withVoxaCallControls.js. Its tracked Kotlin source is in mobile-app/native/android.
