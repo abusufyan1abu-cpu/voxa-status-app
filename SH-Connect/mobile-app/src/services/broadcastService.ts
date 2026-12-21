@@ -25,8 +25,8 @@ export type BroadcastDispatch = {
   asset?: { uri: string; name: string; mimeType: string; size?: number };
 };
 
-export async function loadBroadcastHistory(listId: string): Promise<BroadcastDispatch[]> {
-  const owner = await keystore.getUserId();
+export async function loadBroadcastHistory(listId: string, ownerId?: string): Promise<BroadcastDispatch[]> {
+  const owner = ownerId ?? await keystore.getUserId();
   return JSON.parse((await AsyncStorage.getItem('broadcast:' + owner + ':' + listId)) ?? '[]');
 }
 

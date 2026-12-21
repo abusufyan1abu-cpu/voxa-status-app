@@ -3,7 +3,8 @@ import { Alert, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } fr
 import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
-import type { SyncedContact } from '@/types/models';
+import type { Conversation, SyncedContact } from '@/types/models';
+import { localDb } from '@/storage/sqlite';
 import {chooseProfilePhoto} from '@/services/profilePhoto';
 
 export function SelectGroupContactsScreen({navigation}: {
@@ -81,6 +82,11 @@ export const CreateGroupScreen: React.FC<Props> = ({ navigation, route }) => {
           avatarUrl,
         }),
       });
+      // Refresh the real group conversation so it is available on returning to Chats.
+      try {
+        const { conversations } = await apiRequest<{conversations:Conversation[]}>('/api/v1/conversations');
+        await localDb.upsertConversations(conversations);
+      } catch { /* Creation succeeded; the next online refresh will load the conversation. */ }
       navigation.pop(2);
     } catch (err) {
       Alert.alert('Create Group', (err as Error).message);

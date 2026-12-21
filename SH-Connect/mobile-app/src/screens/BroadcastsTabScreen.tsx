@@ -11,6 +11,8 @@ import {
 import {BubbleInput as TextInput} from '@/components/BubbleInput';
 import { Check, Megaphone, Plus, Search } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
+import { useAuth } from '@/context/AuthContext';
+import { readBroadcastLists, writeBroadcastLists } from '@/storage/broadcastLists';
 import { apiRequest } from '@/services/apiClient';
 import { BroadcastList, SyncedContact } from '@/types/models';
 
@@ -24,6 +26,7 @@ interface Props {
 
 export const BroadcastsTabScreen: React.FC<Props> = ({ navigation,route }) => {
   const { theme } = useAppTheme();
+  const { user } = useAuth();
   const [lists, setLists] = useState<BroadcastList[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -37,14 +40,15 @@ export const BroadcastsTabScreen: React.FC<Props> = ({ navigation,route }) => {
     try {
       const res = await apiRequest<{ lists: BroadcastList[] }>('/api/v1/broadcasts/lists');
       setLists(res.lists);
+      await writeBroadcastLists(user?.id, res.lists).catch(() => {});
     } catch {
       // Backend offline
     }
   };
 
   useEffect(() => {
-    loadLists();
-  }, []);
+    void readBroadcastLists(user?.id).then(setLists).then(loadLists);
+  }, [user?.id]);
 
   const openCreator = async () => {
     setCreateStep('contacts');
@@ -90,6 +94,7 @@ export const BroadcastsTabScreen: React.FC<Props> = ({ navigation,route }) => {
             .filter(Boolean),
         }),
       });
+      await writeBroadcastLists(user?.id, [created, ...lists.filter(list => list.id !== created.id)]).catch(() => {});
       setCreateOpen(false);
       setBroadcastName('');
       setSelectedIds(new Set());

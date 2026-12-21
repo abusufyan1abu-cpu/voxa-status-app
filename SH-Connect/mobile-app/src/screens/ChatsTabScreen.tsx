@@ -1,21 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import {
   FlatList,
   Alert,
   Image,
+  Modal,
+  Pressable,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {BubbleInput as TextInput} from '@/components/BubbleInput';
-import { Pin, Plus, Search, WifiOff } from 'lucide-react-native';
+import { Megaphone, MessageSquarePlus, MoreVertical, Pin, Search, Users, WifiOff } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
+import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/services/apiClient';
 import { localDb } from '@/storage/sqlite';
 import { socketService } from '@/services/socketClient';
-import { Conversation } from '@/types/models';
+import { BroadcastList, Conversation } from '@/types/models';
+import { readBroadcastLists, writeBroadcastLists } from '@/storage/broadcastLists';
+import { loadBroadcastHistory } from '@/services/broadcastService';
+
+type HomeChat = {
+  key: string;
+  title: string;
+  lastMessageAt?: string | null;
+  lastMessagePreview?: string | null;
+  conversation?: Conversation;
+  broadcastList?: BroadcastList;
+};
 
 interface Props {
   navigation: {
@@ -26,33 +40,69 @@ interface Props {
 export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
   const focused = useIsFocused();
   const { theme } = useAppTheme();
+  const { user } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [broadcasts, setBroadcasts] = useState<BroadcastList[]>([]);
+  const [broadcastPreviews, setBroadcastPreviews] = useState<Record<string, {body:string;at:string}>>({});
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuTop, setMenuTop] = useState(160);
+  const menuButton = useRef<View>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isOnline, setIsOnline] = useState(true);
 
-  const loadConversations = async () => {
+  const refreshSequence = useRef(0);
+  const broadcastSequence = useRef(0);
+  const loadConversations = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     const cached = await localDb.getConversations();
-    setConversations(cached.filter((c) => c.type === 'direct'));
+    if (sequence !== refreshSequence.current) return;
+    setConversations(cached);
     try {
       const remote = await apiRequest<{ conversations: Conversation[] }>('/api/v1/conversations');
       await localDb.upsertConversations(remote.conversations);
       const updated = await localDb.getConversations();
-      setConversations(updated.filter((c) => c.type === 'direct').map(conversation=>({
+      if (sequence !== refreshSequence.current) return;
+      setConversations(updated.filter(conversation => conversation.type === 'direct' ||
+        remote.conversations.some(current => current.id === conversation.id)).map(conversation=>({
         ...conversation,hasStatus:remote.conversations.find(c=>c.id===conversation.id)?.hasStatus,
       })));
     } catch {
       // Offline mode continues using SQLite cache
     }
-  };
+  }, []);
+
+  const loadBroadcasts = useCallback(async () => {
+    const sequence = ++broadcastSequence.current;
+    let lists = await readBroadcastLists(user?.id);
+    if (sequence !== broadcastSequence.current) return;
+    setBroadcasts(lists);
+    try {
+      const remote = await apiRequest<{lists:BroadcastList[]}>('/api/v1/broadcasts/lists');
+      if (sequence !== broadcastSequence.current) return;
+      lists = remote.lists;
+      setBroadcasts(lists);
+      await writeBroadcastLists(user?.id, lists).catch(() => {});
+    } catch { /* Retain this account's cached lists while offline. */ }
+    const previews = await Promise.all(lists.map(async list => {
+      try {
+        const history = await loadBroadcastHistory(list.id, user?.id);
+        const latest = history.reduce<(typeof history)[number] | undefined>((last, item) =>
+          !last || Date.parse(item.createdAt) > Date.parse(last.createdAt) ? item : last, undefined);
+        return [list.id, latest ? { body: latest.body || (latest.type === 'text' ? 'No messages yet' : 'Attachment'), at: latest.createdAt } : null] as const;
+      } catch { return [list.id, null] as const; }
+    }));
+    if (sequence === broadcastSequence.current) setBroadcastPreviews(Object.fromEntries(previews.filter((entry): entry is readonly [string,{body:string;at:string}] => entry[1] !== null)));
+  }, [user?.id]);
 
   useEffect(() => {
-    if (focused) void loadConversations();
-  }, [focused]);
+    if (focused) { void loadConversations(); void loadBroadcasts(); }
+    return () => { refreshSequence.current++; broadcastSequence.current++; };
+  }, [focused, loadConversations, loadBroadcasts]);
 
   useEffect(() => socketService.subscribeToConnection((connected) => {
     setIsOnline(connected);
-    if (connected) void loadConversations();
-  }), []);
+    if (connected) { void loadConversations(); void loadBroadcasts(); }
+  }), [loadConversations, loadBroadcasts]);
 
   useEffect(() => {
     if(!focused)return;
@@ -62,11 +112,18 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
       timer=setTimeout(()=>void loadConversations(),250);
     });
     return ()=>{clearTimeout(timer);stop();};
-  }, [focused]);
+  }, [focused, loadConversations]);
 
-  const filtered = conversations
-    .filter((c) => c.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
-    .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+  const items: HomeChat[] = [
+    ...conversations.map(conversation => ({key:'chat:'+conversation.id,title:conversation.title,
+      lastMessageAt:conversation.lastMessageAt,lastMessagePreview:conversation.lastMessagePreview,conversation})),
+    ...broadcasts.map(broadcastList => ({key:'broadcast:'+broadcastList.id,title:broadcastList.name,broadcastList,
+      lastMessageAt:broadcastPreviews[broadcastList.id]?.at ?? broadcastList.updatedAt,
+      lastMessagePreview:broadcastPreviews[broadcastList.id]?.body ?? broadcastList.recipientCount+' recipients'})),
+  ];
+  const filtered = items.filter(item => item.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+    .sort((a,b) => Number(b.conversation?.isPinned ?? false) - Number(a.conversation?.isPinned ?? false) ||
+      (Date.parse(b.lastMessageAt ?? '') || 0) - (Date.parse(a.lastMessageAt ?? '') || 0));
 
   const messageDate = (value:string) => {
     const date=new Date(value);
@@ -80,12 +137,22 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <View style={styles.headerRow}>
         <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Chats</Text>
+        <View style={{flexDirection:'row',gap:8}}>
         <TouchableOpacity
+          accessibilityLabel="Open contacts"
           onPress={() => navigation.navigate('Contacts')}
           style={[styles.plusBtn, { backgroundColor: theme.colors.surface }]}
         >
-          <Plus size={20} color={theme.colors.textPrimary} />
+          <MessageSquarePlus size={20} color={theme.colors.textPrimary} />
         </TouchableOpacity>
+        <TouchableOpacity ref={menuButton} onPress={()=>{
+          menuButton.current?.measureInWindow((_x,y,_width,height)=>setMenuTop(y+height+6));
+          setMenuOpen(true);
+        }} accessibilityLabel="Chat menu" accessibilityRole="button"
+          accessibilityState={{expanded:menuOpen}} style={[styles.plusBtn,{backgroundColor:theme.colors.surface}]}>
+          <MoreVertical size={22} color={theme.colors.textPrimary}/>
+        </TouchableOpacity>
+        </View>
       </View>
 
       {!isOnline && (
@@ -102,7 +169,7 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
         <TextInput
           value={searchQuery}
           onChangeText={setSearchQuery}
-          placeholder="Search personal chats..."
+          placeholder="Search chats..."
           placeholderTextColor={theme.colors.textMuted}
           style={[styles.searchInput, { color: theme.colors.textPrimary }]}
         />
@@ -110,7 +177,7 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
 
       <FlatList
         data={filtered}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => item.key}
         contentContainerStyle={filtered.length === 0 ? styles.emptyContainer : undefined}
         ListEmptyComponent={
           <View style={styles.emptyState}>
@@ -118,28 +185,28 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
               No conversations yet
             </Text>
             <Text style={[styles.emptyDesc, { color: theme.colors.textSecondary }]}>
-              Tap + above to view your contacts and start a private encrypted chat.
+              Open contacts to start a chat, or use the menu for a new group or broadcast.
             </Text>
           </View>
         }
         renderItem={({ item }) => (
           <TouchableOpacity
-            onLongPress={()=>Alert.alert(item.title,undefined,[
-              {text:item.isPinned?'Unpin chat':'Pin chat',onPress:async()=>{
-                try {await localDb.togglePin(item.id); await loadConversations();}
+            accessibilityLabel={'Open '+(item.broadcastList?'broadcast ':item.conversation?.type==='group'?'group ':'chat ')+item.title}
+            onLongPress={item.conversation?()=>Alert.alert(item.title,undefined,[
+              {text:item.conversation!.isPinned?'Unpin chat':'Pin chat',onPress:async()=>{
+                try {await localDb.togglePin(item.conversation!.id); await loadConversations();}
                 catch(err){Alert.alert('Pinned chats',(err as Error).message);}
               }},{text:'Cancel',style:'cancel'},
-            ])}
-            onPress={() =>
-              navigation.navigate('PersonalChat', {
-                conversation: item,
-              })
-            }
+            ]):undefined}
+            onPress={() => item.broadcastList
+              ? navigation.navigate('BroadcastDetail',{broadcastList:item.broadcastList})
+              : navigation.navigate(item.conversation!.type==='group'?'GroupChat':'PersonalChat',{conversation:item.conversation!})}
             style={styles.row}
           >
             <View style={[styles.avatar, { backgroundColor: theme.colors.navy,
-              borderColor:item.hasStatus?theme.colors.emerald:undefined,borderWidth:item.hasStatus?3:0 }]}>
-              {item.avatarUrl ? <Image source={{uri:item.avatarUrl}} style={{width:48,height:48,borderRadius:24}}/> :
+              borderColor:item.conversation?.hasStatus?theme.colors.emerald:undefined,borderWidth:item.conversation?.hasStatus?3:0 }]}>
+              {item.conversation?.avatarUrl ? <Image source={{uri:item.conversation.avatarUrl}} style={{width:48,height:48,borderRadius:24}}/> :
+                item.broadcastList?<Megaphone size={23} color="#FFFFFF"/>:item.conversation?.type==='group'?<Users size={23} color="#FFFFFF"/>:
                 <Text style={styles.avatarInitial}>{item.title.slice(0, 1).toUpperCase()}</Text>}
             </View>
             <View style={styles.rowBody}>
@@ -158,10 +225,10 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
                   {item.lastMessagePreview || 'No messages yet'}
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  {item.isPinned && <Pin size={13} color={theme.colors.textMuted} />}
-                  {item.unreadCount > 0 && (
+                  {item.conversation?.isPinned && <Pin size={13} color={theme.colors.textMuted} />}
+                  {(item.conversation?.unreadCount ?? 0) > 0 && (
                     <View style={[styles.unreadBadge, { backgroundColor: theme.colors.emerald }]}>
-                      <Text style={styles.unreadText}>{item.unreadCount}</Text>
+                      <Text style={styles.unreadText}>{item.conversation!.unreadCount}</Text>
                     </View>
                   )}
                 </View>
@@ -170,12 +237,29 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
           </TouchableOpacity>
         )}
       />
+      <Modal visible={menuOpen} transparent statusBarTranslucent animationType="fade" onRequestClose={()=>setMenuOpen(false)}>
+        <Pressable accessibilityLabel="Close chat menu" onPress={()=>setMenuOpen(false)} style={[styles.menuBackdrop,{paddingTop:menuTop}]}>
+          <View accessibilityViewIsModal style={[styles.menu,{backgroundColor:theme.colors.surface,borderColor:theme.colors.border}]}>
+            <Pressable accessibilityRole="menuitem" accessibilityLabel="New group" style={styles.menuItem}
+              onPress={()=>{setMenuOpen(false);navigation.navigate('CreateGroup');}}>
+              <Users size={19} color={theme.colors.emerald}/><Text style={{color:theme.colors.textPrimary}}>New group</Text>
+            </Pressable>
+            <Pressable accessibilityRole="menuitem" accessibilityLabel="New broadcast" style={styles.menuItem}
+              onPress={()=>{setMenuOpen(false);navigation.navigate('BroadcastsList',{create:true});}}>
+              <Megaphone size={19} color={theme.colors.emerald}/><Text style={{color:theme.colors.textPrimary}}>New broadcast</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  menuBackdrop: {flex:1,backgroundColor:'rgba(0,0,0,0.12)',alignItems:'flex-end',paddingRight:12},
+  menu: {minWidth:210,paddingVertical:6,borderRadius:16,borderWidth:StyleSheet.hairlineWidth,elevation:9,shadowColor:'#000',shadowOffset:{width:0,height:4},shadowOpacity:0.15,shadowRadius:12},
+  menuItem: {minHeight:52,paddingHorizontal:18,flexDirection:'row',alignItems:'center',gap:14},
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -9,6 +9,8 @@ import {
 import * as DocumentPicker from 'expo-document-picker';
 import { Info, Paperclip, Send, Trash2 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
+import { useAuth } from '@/context/AuthContext';
+import { readBroadcastLists, writeBroadcastLists } from '@/storage/broadcastLists';
 import { apiRequest } from '@/services/apiClient';
 import { BroadcastList, BroadcastRecipient } from '@/types/models';
 
@@ -23,6 +25,7 @@ interface Props {
 export const BroadcastDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const { broadcastList } = route.params;
   const { theme } = useAppTheme();
+  const { user } = useAuth();
 
   const [name, setName] = useState(broadcastList.name);
   const [recipients, setRecipients] = useState<BroadcastRecipient[]>([]);
@@ -155,6 +158,8 @@ export const BroadcastDetailScreen: React.FC<Props> = ({ route, navigation }) =>
         body: JSON.stringify({ name: renameInput.trim() }),
       });
       setName(renameInput.trim());
+      await readBroadcastLists(user?.id).then(lists => writeBroadcastLists(user?.id, lists.map(list =>
+        list.id===broadcastList.id?{...list,name:renameInput.trim(),updatedAt:new Date().toISOString()}:list))).catch(()=>{});
     } catch (err) {
       Alert.alert('Rename Failed', (err as Error).message);
     }
@@ -174,6 +179,7 @@ export const BroadcastDetailScreen: React.FC<Props> = ({ route, navigation }) =>
   const handleDeleteBroadcast = async () => {
     try {
       await apiRequest(`/api/v1/broadcasts/lists/${broadcastList.id}`, { method: 'DELETE' });
+      await readBroadcastLists(user?.id).then(lists => writeBroadcastLists(user?.id, lists.filter(list => list.id!==broadcastList.id))).catch(()=>{});
       setInfoOpen(false);
       navigation.goBack();
     } catch (err) {

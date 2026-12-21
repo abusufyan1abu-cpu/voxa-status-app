@@ -19,6 +19,7 @@ The owner paused the large requirements batch to package the changes prepared so
 - Groups and Broadcasts must be directly visible on the MAIN Settings page, not hidden inside Other Settings. Keep their existing real list/detail/create behavior.
 - Settings needs a visible Back button; Android Back and on-screen Back must follow the prior page, including nested Settings history.
 - Status composer follows the owner's latest three screenshot references: compact camera/text actions beside own status, full media preview, bottom caption pill and audience/send controls; centered text entry with automatic keyboard focus and selectable background colors. Preserve actual audience enforcement. Do not add nonfunctional reference toolbar icons. APK building remains paused until requested.
+- Latest Settings reference uses a plain profile-and-list layout, with Back and functional settings search. Preserve working categories and direct Groups/Broadcasts management access. Home Chats has a small overflow menu containing ONLY New group and New broadcast. Created groups and broadcasts must appear together with direct chats in the main Chats list and open their own existing detail screens.
 - Defer Firebase until the other work is reviewed.
 - Firebase setup was not confirmed. Google sign-in failed even after the owner completed two-step verification.
 - The owner explicitly approved OpenStreetMap for displaying the selected/current map area.
@@ -28,7 +29,8 @@ The owner paused the large requirements batch to package the changes prepared so
 
 ## Source changes prepared
 
-- Four main tabs at the top under the VOXA brand, with selected-tab styling; groups/broadcasts are the first two main Settings options.
+- Four main tabs at the top under the VOXA brand, with selected-tab styling; groups/broadcasts remain directly accessible in main Settings. Settings now has profile/bio, plain icon rows with descriptions and functional search, following the latest reference.
+- Unified home Chats shows direct/group conversations and actual broadcast lists; the overflow menu has exactly two creation actions. Broadcast metadata cache is account-scoped, preserves offline visibility, and follows successful rename/delete. Existing broadcast history supplies its local last-message preview. Group creation refreshes real conversation records before returning. No backend schema/API changes were required for this layout change.
 - Contacts plus menu, contact pictures, profile editing and contact-sharing actions.
 - Persistent three-chat pin limit, day-aware timestamps and active status rings.
 - Status avatar/add controls, viewed rings and bottom media caption field.
@@ -47,6 +49,8 @@ The owner paused the large requirements batch to package the changes prepared so
 - Server cleanup removes expired data, delivered encrypted copies after a grace period and undelivered encrypted copies after the approved seven days.
 
 ## Checks and limits
+
+The component interaction checks in `../.voxa-ui-check/home-check.cjs` passed for unified direct/group/broadcast display, correct detail routes, pinned ordering, broadcast preview, search, offline metadata cache, online removal of stale groups, the two-action home menu, group creation/cache refresh, contact-first broadcast creation, and rename/delete cache updates. `check.cjs` also passed for Settings search/profile routing and earlier Back/tab-history behavior. Tests use mocked native/navigation/network dependencies and do not establish physical-device appearance or real multi-phone delivery. Mobile typecheck passed; the owner still forbids APK building/installation at this checkpoint.
 
 Status editor component interaction checks passed in `../.voxa-ui-check/status-check.cjs`: autofocus configuration and keyboard avoidance, empty-text guard, background/API payload, photo caption retention through audience changes, multipart file/audience payload, camera permission handling, video-mode selection and editor Back. These use mocked platform/picker/network dependencies and are not physical keyboard/layout or live delivery tests. Mobile typecheck and the backend status text/photo/video audience-and-media integration test passed. No new APK was built or installed for these changes.
 

@@ -29,6 +29,7 @@ import {
   Megaphone,
   MessageSquare,
   Palette,
+  Search,
   Users,
 } from 'lucide-react-native';
 import { useAppTheme } from '@/context/ThemeContext';
@@ -74,6 +75,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const { theme, mode, toggleTheme } = useAppTheme();
   const { user, logout } = useAuth();
   const [section, updateSection] = useState<SettingsSection>('main');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsQuery, setSettingsQuery] = useState('');
   const sectionHistory = useRef<SettingsSection[]>([]);
   const setSection = (next: SettingsSection) => {
     if (next === section) return;
@@ -85,9 +88,10 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   }, []);
   const goBack = useCallback(() => {
     if (section !== 'main') goBackSection();
+    else if (searchOpen) { setSearchOpen(false); setSettingsQuery(''); }
     else if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate('Chats');
-  }, [navigation, section, goBackSection]);
+  }, [navigation, section, searchOpen, goBackSection]);
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [sessions, setSessions] = useState<ConnectedDeviceSession[]>([]);
   const [usernameDraft, setUsernameDraft] = useState(user?.username || '');
@@ -688,57 +692,80 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   const items: Array<{
     label: string;
+    description: string;
     icon: React.ReactNode;
     onPress: () => void;
     danger?: boolean;
   }> = [
     {
-      label: 'Groups',
-      icon: <Users size={18} color={theme.colors.emerald} />,
-      onPress: () => navigation.navigate('GroupsList'),
-    },
-    {
-      label: 'Broadcasts',
-      icon: <Megaphone size={18} color={theme.colors.emerald} />,
-      onPress: () => navigation.navigate('BroadcastsList'),
-    },
-    {
       label: 'Account',
+      description: 'Username, password and two-step PIN',
       icon: <KeyRound size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('account'),
     },
     {
       label: 'Privacy',
+      description: 'Last seen, profile photo and status privacy',
       icon: <Lock size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('privacy'),
     },
     {
-      label: 'Notifications',
-      icon: <Bell size={18} color={theme.colors.emerald} />,
-      onPress: () => setSection('notifications'),
-    },
-    {
       label: 'Chats',
+      description: 'Appearance, wallpapers and message timers',
       icon: <MessageSquare size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('chats'),
     },
     {
+      label: 'Notifications',
+      description: 'Message and call alerts',
+      icon: <Bell size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('notifications'),
+    },
+    {
       label: 'Storage',
+      description: 'Downloaded photos, videos and files',
       icon: <Database size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('storage'),
     },
     {
       label: 'Security',
+      description: 'App lock and account protection',
       icon: <Lock size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('security'),
     },
     {
+      label: 'Linked devices',
+      description: 'Link a device or manage active sessions',
+      icon: <Laptop size={18} color={theme.colors.emerald} />,
+      onPress: () => setSection('linked_devices'),
+    },
+    {
+      label: 'Groups',
+      description: 'View and manage your groups',
+      icon: <Users size={18} color={theme.colors.emerald} />,
+      onPress: () => navigation.navigate('GroupsList'),
+    },
+    {
+      label: 'Broadcasts',
+      description: 'Lists, recipients and private updates',
+      icon: <Megaphone size={18} color={theme.colors.emerald} />,
+      onPress: () => navigation.navigate('BroadcastsList'),
+    },
+    {
       label: 'Other Settings',
+      description: 'Appearance and information about VOXA',
       icon: <Palette size={18} color={theme.colors.emerald} />,
       onPress: () => setSection('other'),
     },
     {
+      label: 'Help',
+      description: 'Support, privacy and service information',
+      icon: <HelpCircle size={18} color={theme.colors.emerald} />,
+      onPress: () => navigation.navigate('Legal', {doc:'support'}),
+    },
+    {
       label: 'Logout',
+      description: 'Sign out of this device',
       icon: <LogOut size={18} color={theme.colors.danger} />,
       onPress: logout,
       danger: true,
@@ -747,8 +774,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <ScrollView
-      contentContainerStyle={[styles.container, { backgroundColor: theme.colors.background }]}
+      contentContainerStyle={[styles.container, { backgroundColor: theme.colors.surface }]}
     >
+      <View style={styles.settingsHeader}>
       <TouchableOpacity
         accessibilityRole="button"
         accessibilityLabel="Back"
@@ -756,13 +784,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         style={styles.mainBack}
       >
         <ChevronLeft size={24} color={theme.colors.emerald} />
-        <Text style={{ color: theme.colors.emerald, fontWeight: '600' }}>Back</Text>
       </TouchableOpacity>
       <Text style={[styles.pageTitle, { color: theme.colors.textPrimary }]}>Settings</Text>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search settings" style={styles.searchButton}
+        onPress={()=>{setSearchOpen(open=>!open);setSettingsQuery('');}}><Search size={22} color={theme.colors.textPrimary}/></TouchableOpacity>
+      </View>
+      {searchOpen&&<TextInput accessibilityLabel="Search settings field" value={settingsQuery} onChangeText={setSettingsQuery}
+        placeholder="Search settings" autoFocus style={{marginBottom:12}}/>}
 
       <TouchableOpacity
         onPress={() => navigation.navigate('Profile')}
-        style={[styles.profileRow, { backgroundColor: theme.colors.surface }]}
+        accessibilityLabel="Edit profile"
+        style={[styles.profileRow, { borderBottomColor: theme.colors.border }]}
       >
         <View style={[styles.avatar, { backgroundColor: theme.colors.navy }]}>
           {user?.avatarUrl ? (
@@ -780,19 +813,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           <Text style={[styles.name, { color: theme.colors.textPrimary }]}>
             {user?.fullName || 'VOXA User'}
           </Text>
-          <Text style={[styles.handle, { color: theme.colors.emerald }]}>
-            @{user?.username || 'username'}
+          <Text numberOfLines={2} style={[styles.handle, { color: theme.colors.textSecondary }]}>
+            {user?.bio || '@'+(user?.username || 'username')}
           </Text>
-          <Text style={{ color: theme.colors.emerald, fontSize: 12 }}>Edit profile</Text>
         </View>
         <ChevronRight size={18} color={theme.colors.textMuted} />
       </TouchableOpacity>
 
-      <View style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-        {items.map((item) => (
-          <TouchableOpacity key={item.label} onPress={item.onPress} style={styles.row}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              {item.icon}
+      <View>
+        {items.filter(item=>(item.label+' '+item.description).toLowerCase().includes(settingsQuery.trim().toLowerCase())).map((item) => (
+          <TouchableOpacity key={item.label} accessibilityRole="button" accessibilityLabel={item.label} onPress={item.onPress} style={styles.settingsRow}>
+            <View style={styles.settingsIcon}>{item.icon}</View>
+            <View style={{flex:1,gap:5}}>
               <Text
                 style={[
                   styles.rowLabel,
@@ -801,10 +833,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               >
                 {item.label}
               </Text>
+              <Text style={{fontSize:12,color:theme.colors.textSecondary}}>{item.description}</Text>
             </View>
             <ChevronRight size={18} color={theme.colors.textMuted} />
           </TouchableOpacity>
         ))}
+        {!items.some(item=>(item.label+' '+item.description).toLowerCase().includes(settingsQuery.trim().toLowerCase()))&&
+          <Text style={{padding:20,color:theme.colors.textSecondary}}>No matching settings.</Text>}
       </View>
     </ScrollView>
   );
@@ -813,16 +848,21 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: { flexGrow: 1, padding: 14 },
   brandTop: { fontSize: 15, fontWeight: '800', letterSpacing: 0.5, marginTop: 4 },
-  pageTitle: { fontSize: 26, fontWeight: '800', marginTop: 2, marginBottom: 14 },
+  pageTitle: { fontSize: 23, fontWeight: '700', flex:1 },
   backLink: { minHeight: 44, justifyContent: 'center', marginBottom: 8 },
-  mainBack: { minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingRight: 12 },
+  mainBack: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingRight: 12 },
+  settingsHeader: {minHeight:52,flexDirection:'row',alignItems:'center',marginBottom:8},
+  searchButton: {width:44,height:44,alignItems:'center',justifyContent:'center'},
+  settingsRow: {minHeight:76,flexDirection:'row',alignItems:'center',gap:18,paddingHorizontal:10,paddingVertical:12},
+  settingsIcon: {width:26,alignItems:'center'},
   sectionHead: { fontSize: 14, fontWeight: '700', marginBottom: 8 },
   profileRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    padding: 16,
-    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 18,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     marginBottom: 14,
   },
   avatar: {
