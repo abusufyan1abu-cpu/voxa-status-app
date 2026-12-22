@@ -34,6 +34,8 @@ import {
   type ChatPreferences,
 } from '@/services/chatPreferences';
 import { promptBiometricUnlock } from '@/services/biometricLock';
+import {getChatOptions} from '@/services/groupChatTools';
+import {secureContent} from '@/services/callAudio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import * as Contacts from 'expo-contacts';
@@ -57,6 +59,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Star,
   Timer,
   Video,
 } from 'lucide-react-native';
@@ -166,15 +169,17 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [groupCanSend, setGroupCanSend] = useState(conversation.type!=='group'||!conversation.onlyAdminsCanSend);
   const [groupHeader,setGroupHeader] = useState({name:conversation.title,avatar:conversation.avatarUrl});
+  const [restricted,setRestricted]=useState(Boolean(conversation.restrictedChat));
   useEffect(()=>{
     if(!focused)return;
     if(route.params.action==='search') {setSearchOpen(true);navigation.setParams?.({action:undefined});}
     if(conversation.type!=='group'||!conversation.groupId)return;
     let active=true;
-    void apiRequest<{group:{name:string;avatar_url?:string|null;only_admins_can_send:boolean;role:string}}>('/api/v1/groups/'+conversation.groupId)
-      .then(({group})=>{if(active){setGroupCanSend(!group.only_admins_can_send||['admin','owner'].includes(group.role));setGroupHeader({name:group.name,avatar:group.avatar_url});}}).catch(()=>{});
+    void apiRequest<{group:{name:string;avatar_url?:string|null;only_admins_can_send:boolean;restricted_chat:boolean;role:string}}>('/api/v1/groups/'+conversation.groupId)
+      .then(({group})=>{if(active){setRestricted(Boolean(group.restricted_chat));setGroupCanSend(!group.only_admins_can_send||['admin','owner'].includes(group.role));setGroupHeader({name:group.name,avatar:group.avatar_url});}}).catch(()=>{});
     return()=>{active=false;};
   },[focused,conversation.type,conversation.groupId,route.params.action,navigation]);
+  useEffect(()=>{secureContent('restricted-chat:'+conversation.id,focused&&restricted);return()=>secureContent('restricted-chat:'+conversation.id,false);},[conversation.id,focused,restricted]);
   const [presence, setPresence] = useState<PeerInfo | null>(null);
   const [peerOpen, setPeerOpen] = useState(false);
   const [sharedOpen, setSharedOpen] = useState(false);
@@ -235,6 +240,8 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
   } | null>(null);
 
   const loadMessages = async () => {
+    const options=await getChatOptions(conversation.id).catch(()=>null);
+    if(options?.clearedBefore)await localDb.clearChat(conversation.id,options.clearedBefore);
     const cached = await localDb.getMessages(conversation.id);
     setMessages(cached);
     try {
@@ -251,7 +258,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
       setMessages((current) => {
         const byId = new Map(
           current
-            .filter((m) => !m.expiresAt || Date.parse(m.expiresAt) > Date.now())
+            .filter((m) => (!m.expiresAt || Date.parse(m.expiresAt) > Date.now())&&(!options?.clearedBefore||Date.parse(m.createdAt)>Date.parse(options.clearedBefore)))
             .map((m) => [m.clientTempId, m])
         );
         for (const m of updated) byId.set(m.clientTempId, m);
@@ -406,6 +413,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
           >
             <Phone size={22} color={theme.colors.textPrimary} />
           </TouchableOpacity>}
+          {conversation.type==='group'&&<TouchableOpacity style={styles.headerAction} accessibilityLabel="Group call options" onPress={()=>navigation.navigate('GroupInfo',{conversation})}><Phone size={22} color={theme.colors.textPrimary}/></TouchableOpacity>}
           {conversation.type!=='group'&&<TouchableOpacity
             style={styles.headerAction}
             accessibilityRole="button"
@@ -787,6 +795,7 @@ export const PersonalChatScreen: React.FC<Props> = ({ route, navigation }) => {
               onLongPress={() =>
                 Alert.alert('Message Options', item.body, [
                   { text: 'Reply', onPress: () => setReplyTo(item) },
+                  ...(!item.deletedForEveryone&&!item.isViewOnce?[{text:item.isStarred?'Unstar message':'Star message',onPress:async()=>{await localDb.toggleStar(item.id);await loadMessages();}}]:[]),
                   ...(isMine && !item.deletedForEveryone
                     ? [
                         {

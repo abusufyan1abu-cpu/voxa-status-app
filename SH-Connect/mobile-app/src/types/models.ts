@@ -44,6 +44,7 @@ export interface SyncedContact {
 }
 
 export interface Conversation {
+  restrictedChat?:boolean;
   hasStatus?: boolean;
   id: string;
   type: 'direct' | 'group';
@@ -78,6 +79,7 @@ export interface MessageAttachment {
 }
 
 export interface ChatMessage {
+  isStarred?:boolean;
   id: string;
   clientTempId: string;
   conversationId: string;
@@ -108,6 +110,7 @@ export interface ConnectedDeviceSession {
 }
 
 export interface GroupMember {
+  memberTag?:string;
   userId: string;
   fullName: string;
   username: string;

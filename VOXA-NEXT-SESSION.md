@@ -1,5 +1,7 @@
 # VOXA continuation checkpoint
 
+**ACTIVE RESTART PAUSE:** The owner asked to stop temporarily while they restart Windows. Read `VOXA-RESTART-CHECKPOINT.md` FIRST after they return. It records the current unfinished work and supersedes the old build pause below: the owner now authorizes APK building AFTER completing the pictured group features and verifying Firebase/background notifications. No new APK has been built. Do not resume until the owner returns.
+
 The owner paused the large requirements batch to package the changes prepared so far. Their latest request is to build the APK, show its exact address and identify any required Push origin or Fetch action. Final completion of the 180 requirements has not been claimed.
 
 ## Active source and build
@@ -97,3 +99,4 @@ The default Windows tool process and both computer-control runtimes fail with Cr
 Git CLI currently uses the GitHub identity sufyan143abu, which lacks write permission to abusufyan1abu-cpu/voxa-status-app. Selecting the owner identity found no saved CLI credential. GitHub Desktop previously used the correct account. A source commit must be created before asking the owner to click Push origin.
 
 APK installation on the owner's physical phone cannot be claimed without a connected device or the owner's confirmation.
+> Current work supersedes historical instructions below: read VOXA-CURRENT-CHECKPOINT.md (22 December2026). The owner returned, approved Firebase completion, APK release and applicable traffic/security protections.

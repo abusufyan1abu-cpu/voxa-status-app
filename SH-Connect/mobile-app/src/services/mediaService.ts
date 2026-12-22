@@ -9,6 +9,7 @@ import {
   toBase64,
 } from '@/crypto/voxaE2eeProtocol';
 import type { MessageAttachment } from '@/types/models';
+import {validateMediaReference} from './attachmentMetadata';
 
 export async function uploadMedia(
   conversationId: string,
@@ -74,6 +75,8 @@ export function retrieveMedia(attachment: MessageAttachment): Promise<string> {
 }
 
 async function download(attachment: MessageAttachment): Promise<string> {
+  validateMediaReference(attachment);
+  if(!FileSystem.cacheDirectory)throw new Error('Media storage is unavailable.');
   if (attachment.localUri && (await FileSystem.getInfoAsync(attachment.localUri)).exists)
     return attachment.localUri;
   if (

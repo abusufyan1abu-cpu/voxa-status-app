@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { socketService } from '@/services/socketClient';
 import { useNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
 import { ChevronLeft, MessageSquare, Phone, Radio, Settings, Users } from 'lucide-react-native';
@@ -23,6 +23,7 @@ import { GroupInfoScreen } from '@/screens/GroupInfoScreen';
 import { GroupChatScreen } from '@/screens/GroupChatScreen';
 import { BroadcastDetailScreen } from '@/screens/BroadcastDetailScreen';
 import { CallScreen } from '@/screens/CallScreen';
+import { GroupCallScreen } from '@/screens/GroupCallScreen';
 import { ContactsScreen } from '@/screens/ContactsScreen';
 import { ProfileScreen } from '@/screens/ProfileScreen';
 import { LegalScreen } from '@/screens/LegalScreen';
@@ -44,6 +45,7 @@ type RootRoutes = {
   BroadcastsList: { create?: boolean } | undefined;
   BroadcastDetail: ComponentProps<typeof BroadcastDetailScreen>['route']['params'];
   CallScreen: ComponentProps<typeof CallScreen>['route']['params'];
+  GroupCall: ComponentProps<typeof GroupCallScreen>['route']['params'];
   Contacts: undefined;
   Profile: undefined;
   DeviceLinkScanner: undefined;
@@ -149,6 +151,7 @@ function MainTabs() {
 export const RootNavigator: React.FC = () => {
   const { isBootstrapping, isAuthenticated, isAppLocked,sessionRestoreError,restoreSession } = useAuth();
   const navigation = useNavigationContainerRef<RootRoutes>();
+  const checkCallsOnReady=React.useRef<()=>Promise<void>>(async()=>{});
   React.useEffect(() => {
     if (!isAuthenticated || isAppLocked) {
       socketService.setCallsAvailable(false);
@@ -163,7 +166,7 @@ export const RootNavigator: React.FC = () => {
       if (
         !navigation.isReady() ||
         AppState.currentState !== 'active' ||
-        navigation.getCurrentRoute()?.name === 'CallScreen' ||
+        ['CallScreen','GroupCall'].includes(navigation.getCurrentRoute()?.name??'') ||
         typeof fromUserId !== 'string' ||
         typeof callId !== 'string' ||
         !sdp ||
@@ -186,10 +189,16 @@ export const RootNavigator: React.FC = () => {
       const { calls } = await apiRequest<{
         calls: Array<{ offer: Record<string, unknown>; caller_ice: Record<string, unknown>[] }>;
       }>('/api/v1/calls/incoming');
-      if (!active || !calls.length) return;
-      socketService.restoreCallCandidates(calls[0].caller_ice);
-      openIncoming(calls[0].offer);
+      if (!active) return;
+      if(calls.length){socketService.restoreCallCandidates(calls[0].caller_ice);openIncoming(calls[0].offer);return;}
+      if(['CallScreen','GroupCall'].includes(navigation.getCurrentRoute()?.name??''))return;
+      const group=await apiRequest<{calls:Array<{callId:string;groupId:string;groupName:string;callType:'audio'|'video'}>}>('/api/v1/group-calls/incoming');
+      if(active&&AppState.currentState==='active'&&group.calls.length&&!['CallScreen','GroupCall'].includes(navigation.getCurrentRoute()?.name??'')){
+        navigation.navigate('GroupCall',{...group.calls[0],direction:'incoming'});
+      }
     };
+    checkCallsOnReady.current=checkCalls;
+    const callLink=Linking.addEventListener('url',event=>{if(event.url.startsWith('voxa://incoming-call'))void checkCalls().catch(()=>{});});
     const subscription = AppState.addEventListener('change', (state) => {
       socketService.setCallsAvailable(state === 'active');
       if (state === 'active') void checkCalls().catch(() => {});
@@ -198,10 +207,11 @@ export const RootNavigator: React.FC = () => {
     const unsubscribe = socketService.subscribeToConnection((connected) => {
       if (connected) void checkCalls().catch(() => {});
     });
+    const groupUnsubscribe=socketService.subscribeToGroupCalls(event=>{if(event.type==='invite')void checkCalls().catch(()=>{});});
     let cleanupPush: (() => void) | undefined;
     void registerPushNotifications(async (data) => {
       if (!active) return;
-      if (data.type === 'call') {
+      if (data.type === 'call'||data.type==='group-call') {
         await checkCalls().catch(() => {});
         return;
       }
@@ -224,7 +234,9 @@ export const RootNavigator: React.FC = () => {
     return () => {
       active = false;
       subscription.remove();
+      callLink.remove();checkCallsOnReady.current=async()=>{};
       unsubscribe();
+      groupUnsubscribe();
       cleanupPush?.();
       socketService.setCallsAvailable(false);
       socketService.setListeners({ onIncomingCall: undefined });
@@ -246,7 +258,7 @@ export const RootNavigator: React.FC = () => {
   </View>;
 
   return (
-    <NavigationContainer ref={navigation}>
+    <NavigationContainer ref={navigation} onReady={()=>void checkCallsOnReady.current().catch(()=>{})}>
       <Stack.Navigator
         screenOptions={({ navigation }) => ({
           headerStyle: { backgroundColor: theme.colors.surface },
@@ -297,6 +309,9 @@ export const RootNavigator: React.FC = () => {
             </Stack.Screen>
             <Stack.Screen name="CallScreen" options={{ title: 'Call' }}>
               {(props) => <CallScreen {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="GroupCall" options={{title:'Group call',gestureEnabled:false}}>
+              {(props)=><GroupCallScreen {...props}/>}
             </Stack.Screen>
             <Stack.Screen
               name="Contacts"

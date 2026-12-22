@@ -5,6 +5,8 @@ import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video } from 'lucide-
 import { useAppTheme } from '@/context/ThemeContext';
 import { apiRequest } from '@/services/apiClient';
 import { CallRecord } from '@/types/models';
+import {startGroupCall} from '@/services/groupCalls';
+type HistoryCall=CallRecord&{groupId?:string;participantIds?:string[]};
 
 interface Props {
   navigation: {
@@ -14,22 +16,25 @@ interface Props {
 
 export const CallsTabScreen: React.FC<Props> = ({ navigation }) => {
   const { theme } = useAppTheme();
-  const [calls, setCalls] = useState<CallRecord[]>([]);
+  const [calls, setCalls] = useState<HistoryCall[]>([]);
 
   useFocusEffect(useCallback(()=>{
     let active=true;
-    apiRequest<{calls:CallRecord[]}>('/api/v1/calls/history').then(result=>{if(active)setCalls(result.calls);})
+    Promise.all([apiRequest<{calls:CallRecord[]}>('/api/v1/calls/history'),apiRequest<{calls:Array<{callId:string;groupId:string;groupName:string;groupAvatar?:string;participantIds:string[];callType:'audio'|'video';direction:'incoming'|'outgoing';outcome:CallRecord['outcome'];startedAt:string;durationSeconds:number}>}>('/api/v1/group-calls/history')]).then(([direct,groups])=>{if(active)setCalls([
+      ...direct.calls,...groups.calls.map(call=>({...call,id:'group:'+call.callId,peerUserId:'',peerName:call.groupName,peerAvatar:call.groupAvatar})),
+    ].sort((a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt)));})
       .catch(error=>{if(active)Alert.alert('Call history',error.message);});
     return ()=>{active=false;};
   },[]));
 
-  const startCall=(item:CallRecord,callType:'audio'|'video')=>navigation.navigate('CallScreen',{
-    peerUserId:item.peerUserId,peerName:item.peerName,callType,direction:'outgoing',
-  });
+  const startCall=async(item:HistoryCall,callType:'audio'|'video')=>{
+    if(item.groupId){try{const result=await startGroupCall(item.groupId,callType,item.participantIds??[]);navigation.navigate('GroupCall',{callId:result.callId,groupId:item.groupId,groupName:item.peerName,callType,direction:'outgoing'});}catch(error){Alert.alert('Group call',(error as Error).message);}return;}
+    navigation.navigate('CallScreen',{peerUserId:item.peerUserId,peerName:item.peerName,callType,direction:'outgoing'});
+  };
   const clear=()=>Alert.alert('Clear call history','Remove your call history from VOXA?',[
     {text:'Cancel',style:'cancel'},
     {text:'Clear',style:'destructive',onPress:async()=>{
-      try{await apiRequest('/api/v1/calls/history',{method:'DELETE'});setCalls([]);}
+      try{await Promise.all([apiRequest('/api/v1/calls/history',{method:'DELETE'}),apiRequest('/api/v1/group-calls/history',{method:'DELETE'})]);setCalls([]);}
       catch(error){Alert.alert('Call history',(error as Error).message);}
     }},
   ]);
@@ -67,7 +72,7 @@ export const CallsTabScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.body}>
               <Text style={[styles.peerName, { color: theme.colors.textPrimary }]}>{item.peerName}</Text>
               <Text style={[styles.meta, { color: theme.colors.textMuted }]}>
-                {item.direction} · {item.callType==='video'?'Video':'Audio'} · {item.outcome}
+                {item.direction} · {item.groupId?'Group ':''}{item.callType==='video'?'Video':'Audio'} · {item.outcome}
               </Text>
               {item.phoneE164?<Text style={[styles.meta,{color:theme.colors.textMuted}]}>{item.phoneE164}</Text>:null}
               <Text style={[styles.meta,{color:theme.colors.textMuted}]}>

@@ -27,10 +27,28 @@ adminRouter.post('/login', (req, res) => {
   const token = jwt.sign({ sub: parsed.data.username, role: 'owner_admin' }, config.jwtAccessSecret, {
     expiresIn: '4h',
   });
+  void pool.query("INSERT INTO security_audit_logs(event_type) VALUES('owner_admin_login')").catch(()=>console.warn('VOXA could not record an administrator audit event.'));
   res.json({ token });
 });
 
 adminRouter.use(requireOwnerAdmin);
+adminRouter.use((req,res,next)=>{
+  if(!['GET','HEAD','OPTIONS'].includes(req.method))res.once('finish',()=>{
+    if(res.statusCode<400)void pool.query('INSERT INTO security_audit_logs(event_type,metadata_json) VALUES($1,$2::jsonb)',
+      ['owner_admin_action',JSON.stringify({method:req.method,route:String(req.route?.path??'admin').slice(0,100),status:res.statusCode})]).catch(()=>console.warn('VOXA could not record an administrator audit event.'));
+  });
+  next();
+});
+adminRouter.get('/group-reports',async(_req,res)=>{
+  const result=await pool.query('SELECT id,group_id AS "groupId",group_name AS "groupName",reason,detail,status,created_at AS "createdAt" FROM group_reports ORDER BY created_at DESC LIMIT 100');
+  res.json({reports:result.rows});
+});
+adminRouter.patch('/group-reports/:id',async(req,res)=>{
+  const parsed=z.object({status:z.enum(['reviewed','action_taken','dismissed'])}).safeParse(req.body);
+  if(!parsed.success||!z.string().uuid().safeParse(req.params.id).success){res.status(400).json({message:'Invalid report review.'});return;}
+  const result=await pool.query('UPDATE group_reports SET status=$2 WHERE id=$1 RETURNING id',[req.params.id,parsed.data.status]);
+  res.status(result.rowCount?200:404).json({updated:Boolean(result.rowCount)});
+});
 
 // Note: Intentionally provides zero access to private user message bodies
 adminRouter.get('/overview', async (_req, res) => {

@@ -33,6 +33,7 @@
     "expo-image-picker": "~16.0.5",
     "expo-local-authentication": "~15.0.2",
     "expo-location": "~18.0.5",
+    "expo-media-library": "~17.0.6",
     "expo-notifications": "~0.29.11",
     "expo-secure-store": "~14.0.0",
     "expo-splash-screen": "~0.29.20",
@@ -48,8 +49,7 @@
     "react-native-svg": "15.8.0",
     "react-native-webrtc": "^124.0.4",
     "react-native-webview": "13.12.5",
-    "socket.io-client": "^4.8.1",
-    "xlsx": "^0.18.5"
+    "socket.io-client": "^4.8.1"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

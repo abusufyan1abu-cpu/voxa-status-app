@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Modal, Pressable, Text, View, Image } from 'react-native';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system';
-import { callAudio } from '@/services/callAudio';
+import { callAudio,secureContent } from '@/services/callAudio';
 import { retrieveMedia, retrieveViewOnce } from '@/services/mediaService';
 import { voxaSecurityApi } from '@/services/apiClient';
 import { localDb } from '@/storage/sqlite';
@@ -44,7 +44,7 @@ export function ChatMedia({ message }: { message: ChatMessage }) {
   const close = () => {
     setOpen(false);
     if (message.isViewOnce) {
-      callAudio?.secureWindow(false);
+      secureContent('view-once:'+message.id,false);
       if (onceFile.current)
         void FileSystem.deleteAsync(onceFile.current, { idempotent: true }).catch(() => {});
       onceFile.current = '';
@@ -58,7 +58,7 @@ export function ChatMedia({ message }: { message: ChatMessage }) {
     });
     return () => {
       subscription.remove();
-      callAudio?.secureWindow(false);
+      secureContent('view-once:'+message.id,false);
       if (onceFile.current)
         void FileSystem.deleteAsync(onceFile.current, { idempotent: true }).catch(() => {});
     };
@@ -75,7 +75,7 @@ export function ChatMedia({ message }: { message: ChatMessage }) {
         await localDb.markViewOnceOpened(message.id);
         const result = await retrieveViewOnce(message.id, attachment, claim.downloadToken);
         onceFile.current = result;
-        callAudio?.secureWindow(true);
+        secureContent('view-once:'+message.id,true);
         setUri(result);
         setOpen(true);
       } catch (err) {

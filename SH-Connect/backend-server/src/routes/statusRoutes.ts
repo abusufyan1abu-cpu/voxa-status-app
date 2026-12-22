@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { visibleProfilePhoto } from '../services/profilePhoto.js';
+import {uploadGuard} from '../middleware/trafficGuard.js';
+import {assertMediaCapacity} from '../services/mediaCapacity.js';
 
 export const statusRouter = express.Router();
 statusRouter.use('/status', requireAuth);
@@ -111,7 +113,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
   res.json({ statuses: rows.rows });
 });
 
-statusRouter.post('/status', (req, res, next) => {
+statusRouter.post('/status',uploadGuard, (req, res, next) => {
   statusUpload.single('file')(req, res, (error) => {
     if (error) { res.status(400).json({ message: 'Choose a supported file up to 20 MB.' }); return; }
     next();
@@ -139,6 +141,7 @@ statusRouter.post('/status', (req, res, next) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    if(bytes)await assertMediaCapacity(client,userId,bytes.length);
     const audience = await readStatusAudience(client, userId);
     const fingerprint = JSON.stringify([audience.scope, audience.selectedIds]);
     if ((d.expectedAudience && d.expectedAudience !== fingerprint) || (d.mediaType !== 'text' && !d.expectedAudience) ||

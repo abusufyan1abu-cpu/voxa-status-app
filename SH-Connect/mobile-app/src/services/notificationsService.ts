@@ -4,6 +4,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { apiRequest } from './apiClient';
 import { keystore } from '@/storage/keystore';
+import {callAudio} from './callAudio';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -48,11 +49,16 @@ export async function registerPushNotifications(
   const unsubscribeRefresh=messaging().onTokenRefresh(token=>{void saveToken(token).catch(()=>{});});
 
   const unsubscribeOnMessage = messaging().onMessage(async (remoteMessage) => {
+    if(remoteMessage.data?.type==='call-cancel'&&typeof remoteMessage.data.callId==='string'){callAudio?.cancelIncoming(remoteMessage.data.callId);return;}
+    if(remoteMessage.data?.type==='call'||remoteMessage.data?.type==='group-call'){
+      onOpen(remoteMessage.data);return;
+    }
     await Notifications.scheduleNotificationAsync({
       content: {
         title: remoteMessage.notification?.title || 'VOXA',
         body: remoteMessage.notification?.body || 'New notification',
         data: remoteMessage.data || {},
+        sound:'default',
       },
       trigger: null,
     });

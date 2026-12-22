@@ -2,6 +2,7 @@
   "expo": {
     "name": "VOXA",
     "slug": "voxa",
+    "scheme": "voxa",
     "version": "1.0.7",
     "orientation": "portrait",
     "icon": "./assets/icon.jpg",
@@ -40,6 +41,7 @@
     "plugins": [
       "expo-secure-store",
       "expo-sqlite",
+      ["expo-media-library",{"photosPermission":"VOXA saves received media to your gallery only when you enable Save to Photos.","savePhotosPermission":"Allow VOXA to save photos and videos you choose to keep.","granularPermissions":["photo","video"]}],
       [
         "expo-contacts",
         {

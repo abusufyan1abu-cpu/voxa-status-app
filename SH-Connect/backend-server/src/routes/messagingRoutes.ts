@@ -11,9 +11,15 @@ import { statusVisible } from './statusRoutes.js';
 import { dispatchBroadcast } from '../services/broadcastDispatch.js';
 import {groupManagementRouter} from './groupManagementRoutes.js';
 import {deleteOwnMessage} from '../services/messageDeletion.js';
+import {groupToolsRouter} from './groupToolsRoutes.js';
+import {groupCallRouter} from './groupCallRoutes.js';
+import {broadcastGuard,uploadGuard} from '../middleware/trafficGuard.js';
+import {assertMediaCapacity} from '../services/mediaCapacity.js';
 
 export const messagingRouter = express.Router();
 messagingRouter.use(requireAuth);
+messagingRouter.use(groupToolsRouter);
+messagingRouter.use(groupCallRouter);
 messagingRouter.use('/groups',groupManagementRouter);
 
 messagingRouter.get('/messages/pending',async(req:AuthenticatedRequest,res)=>{
@@ -31,6 +37,7 @@ messagingRouter.get('/messages/pending',async(req:AuthenticatedRequest,res)=>{
     JOIN conversations c ON c.id=m.conversation_id JOIN user_profiles p ON p.user_id=m.sender_id
     LEFT JOIN media_open_receipts opened ON opened.message_id=m.id AND opened.recipient_user_id=$1
     WHERE receipt.status IN('pending','sent') AND (m.expires_at IS NULL OR m.expires_at>NOW())
+      AND m.created_at>COALESCE((SELECT cleared_before FROM conversation_user_settings WHERE conversation_id=m.conversation_id AND user_id=$1),'epoch')
       AND (m.created_at,m.id)>($2::timestamptz,$3::uuid)
       AND ((c.type='direct' AND $1::uuid::text=ANY(string_to_array(c.direct_pair_key,':')))
         OR(c.type='group' AND EXISTS(SELECT 1 FROM group_members member WHERE member.group_id=c.group_id AND member.user_id=$1)))
@@ -421,6 +428,7 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
             c.group_id AS "groupId",
             c.disappearing_ttl_seconds AS "disappearingTtlSeconds",
             g.only_admins_can_send AS "onlyAdminsCanSend",
+            g.restricted_chat AS "restrictedChat",
             CASE WHEN latest.created_at IS NOT NULL THEN 'Encrypted message' END AS "lastMessagePreview",
             latest.created_at AS "lastMessageAt"
      FROM conversations c
@@ -432,6 +440,7 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
      LEFT JOIN LATERAL (
        SELECT m.created_at FROM messages m
        WHERE m.conversation_id = c.id AND NOT m.deleted_for_everyone
+         AND m.created_at>COALESCE((SELECT cleared_before FROM conversation_user_settings WHERE conversation_id=c.id AND user_id=$1),'epoch')
          AND (m.expires_at IS NULL OR m.expires_at > NOW())
        ORDER BY m.created_at DESC LIMIT 1
      ) latest ON TRUE
@@ -527,6 +536,7 @@ messagingRouter.get('/conversations/:id/messages', async (req: AuthenticatedRequ
      JOIN user_profiles p ON p.user_id = m.sender_id
      LEFT JOIN media_open_receipts opened ON opened.message_id=m.id AND opened.recipient_user_id=$2
      WHERE m.conversation_id = $1
+       AND m.created_at>COALESCE((SELECT cleared_before FROM conversation_user_settings WHERE conversation_id=$1 AND user_id=$2),'epoch')
        AND (m.expires_at IS NULL OR m.expires_at > NOW())
      ORDER BY m.created_at DESC
      LIMIT 200`,
@@ -657,7 +667,7 @@ messagingRouter.get('/groups/:groupId/members', async (req: AuthenticatedRequest
   }
 
   const members = await pool.query(
-    `SELECT gm.user_id AS "userId", p.full_name AS "fullName", u.username, ${visibleProfilePhoto} AS "avatarUrl",
+    `SELECT gm.user_id AS "userId", p.full_name AS "fullName", u.username, gm.member_tag AS "memberTag", ${visibleProfilePhoto} AS "avatarUrl",
             COALESCE(ga.role, 'member') AS role, gm.joined_at AS "joinedAt"
      FROM group_members gm
      JOIN users u ON u.id = gm.user_id
@@ -1053,7 +1063,7 @@ messagingRouter.post('/broadcasts/lists/:listId/import', async (req: Authenticat
   res.json({ added: parsed.data.contacts.length, registeredMatches });
 });
 
-messagingRouter.post('/broadcasts/lists/:listId/send', dispatchBroadcast);
+messagingRouter.post('/broadcasts/lists/:listId/send',broadcastGuard, dispatchBroadcast);
 
 messagingRouter.get('/broadcasts/lists/:listId/reports', async (req: AuthenticatedRequest, res) => {
   const reports = await pool.query(
@@ -1193,8 +1203,8 @@ messagingRouter.put('/devices/push-token', async (req: AuthenticatedRequest, res
 });
 
 // Media stays encrypted in temporary storage. Only conversation members can retrieve it.
-const encryptedUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:20*1024*1024,files:1,fields:1}});
-messagingRouter.post('/media/upload',(req,res,next)=>{
+const encryptedUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:20*1024*1024,files:1,fields:1,parts:2,fieldSize:4096}});
+messagingRouter.post('/media/upload',uploadGuard,(req,res,next)=>{
   encryptedUpload.single('file')(req,res,error=>{
     if (error) {res.status(400).json({message:'Choose a file up to 20 MB.'}); return;}
     next();
@@ -1205,11 +1215,15 @@ messagingRouter.post('/media/upload',(req,res,next)=>{
     res.status(403).json({message:'Select a conversation you belong to.'});
     return;
   }
+  const client=await pool.connect();
   try {
-    const saved=await pool.query('INSERT INTO encrypted_media(owner_user_id,conversation_id,ciphertext) VALUES($1,$2,$3) RETURNING id',
+    await client.query('BEGIN');
+    await assertMediaCapacity(client,req.auth!.userId,req.file.size);
+    const saved=await client.query('INSERT INTO encrypted_media(owner_user_id,conversation_id,ciphertext) VALUES($1,$2,$3) RETURNING id',
       [req.auth!.userId,conversation.data,req.file.buffer]);
+    await client.query('COMMIT');
     res.status(201).json({storageKey:saved.rows[0].id,remoteUrl:'/api/v1/media/'+saved.rows[0].id,sizeBytes:req.file.size});
-  } catch {res.status(503).json({message:'Media upload failed. Please retry.'});}
+  } catch {await client.query('ROLLBACK').catch(()=>{});res.status(503).json({message:'Temporary media storage is busy or full. Please retry later.'});}finally{client.release();}
 });
 
 messagingRouter.get('/media/:id',async(req:AuthenticatedRequest,res)=>{

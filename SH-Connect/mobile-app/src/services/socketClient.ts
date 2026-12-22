@@ -11,6 +11,7 @@ import { apiRequest, refreshAccessToken, voxaSecurityApi } from '@/services/apiC
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ChatMessage } from '@/types/models';
+import {remoteAttachment} from './attachmentMetadata';
 
 type SocketListeners = {
   onMessage?: (message: ChatMessage) => void;
@@ -39,6 +40,8 @@ class SocketService {
   private callsAvailable = false;
   private syncingInbox=false;
   private presenceTimer?: ReturnType<typeof setInterval>;
+  private groupCallSubscribers=new Set<(event:Record<string,unknown>)=>void>();
+  subscribeToGroupCalls(listener:(event:Record<string,unknown>)=>void){this.groupCallSubscribers.add(listener);return()=>{this.groupCallSubscribers.delete(listener);};}
 
   setCallsAvailable(available: boolean): void {
     this.callsAvailable = available;
@@ -143,15 +146,16 @@ class SocketService {
       }
     });
 
+    this.socket.on('group-call:event',(event:Record<string,unknown>)=>this.groupCallSubscribers.forEach(listener=>listener(event)));
     this.socket.on(
       'message:new',
       async (rawMsg: ChatMessage & { ciphertextEnvelope?: EncryptedMessageEnvelope | null }) => {
         const decryptedMsg = await this.cacheIncomingMessage({ ...rawMsg, status: 'delivered' });
-        this.listeners.onMessage?.(decryptedMsg);
-        this.messageSubscribers.forEach((listener) => listener(decryptedMsg));
+        if(decryptedMsg){this.listeners.onMessage?.(decryptedMsg);
+        this.messageSubscribers.forEach((listener) => listener(decryptedMsg));}
         this.socket?.emit('message:delivered', {
-          messageId: decryptedMsg.id,
-          conversationId: decryptedMsg.conversationId,
+          messageId: rawMsg.id,
+          conversationId: rawMsg.conversationId,
         });
       }
     );
@@ -246,7 +250,7 @@ class SocketService {
       return {
         ...msg,
         body: decoded.body,
-        attachment: decoded.attachment ?? msg.attachment,
+        attachment: remoteAttachment(decoded.attachment ?? msg.attachment),
       };
     } catch {
       return { ...msg, body: '[Unable to decrypt message envelope]' };
@@ -266,16 +270,18 @@ class SocketService {
         for(const message of page.messages){
           const decoded=await this.cacheIncomingMessage(message);
           this.socket?.emit('message:delivered',{messageId:message.id});
-          this.listeners.onMessage?.(decoded);
-          this.messageSubscribers.forEach(listener=>listener(decoded));
+          if(decoded){this.listeners.onMessage?.(decoded);
+          this.messageSubscribers.forEach(listener=>listener(decoded));}
         }
         cursor=page.nextCursor;
       }while(cursor&&this.socket?.connected);
     }finally{this.syncingInbox=false;}
   }
 
-  cacheIncomingMessage(message: ChatMessage): Promise<ChatMessage> {
+  cacheIncomingMessage(message: ChatMessage): Promise<ChatMessage|null> {
+    message={...message,attachment:remoteAttachment(message.attachment)};
     const work = this.incomingWork.then(async () => {
+      if(await localDb.isMessageCleared(message.conversationId,message.createdAt))return null;
       const [cached] = await localDb.getMessages(message.conversationId, message.clientTempId);
       if(message.deletedForEveryone||cached?.deletedForEveryone){
         const deleted={...cached,...message,body:'This message was deleted',deletedForEveryone:true,
@@ -298,6 +304,7 @@ class SocketService {
         const status =
           rank[message.status ?? 'sent'] > rank[cached.status] ? message.status : cached.status;
         const reconciled = { ...cached, id: message.id, status: status ?? cached.status };
+        if(message.senderId!==await keystore.getUserId())reconciled.attachment=remoteAttachment(reconciled.attachment);
         await localDb.saveMessage(reconciled);
         return reconciled;
       }
@@ -307,6 +314,7 @@ class SocketService {
         status: message.status ?? 'delivered',
       });
       await localDb.saveMessage(decoded);
+      void import('./groupChatTools').then(({saveReceivedMedia})=>saveReceivedMedia(decoded)).catch(()=>{});
       if (message.senderId !== (await keystore.getUserId()))
         this.socket?.emit('message:delivered', { messageId: decoded.id });
       return decoded;
@@ -469,6 +477,7 @@ class SocketService {
       const pending = await localDb.getOutbox();
       const conversations = await localDb.getConversations();
       for (const item of pending) {
+        if(await localDb.isMessageCleared(item.conversationId,item.createdAt)){await localDb.removeFromOutbox(item.clientTempId);continue;}
         if (!this.socket?.connected) break;
         if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) {
           await localDb.removeFromOutbox(item.clientTempId);

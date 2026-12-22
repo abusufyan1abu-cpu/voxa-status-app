@@ -21,6 +21,7 @@ import { socketService } from '@/services/socketClient';
 import { BroadcastList, Conversation } from '@/types/models';
 import { readBroadcastLists, writeBroadcastLists } from '@/storage/broadcastLists';
 import { loadBroadcastHistory } from '@/services/broadcastService';
+import {readChatLabels,type ChatLabels} from '@/services/groupChatTools';
 
 type HomeChat = {
   key: string;
@@ -49,6 +50,7 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
   const menuButton = useRef<View>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isOnline, setIsOnline] = useState(true);
+  const [labels,setLabels]=useState<ChatLabels>({});const [listFilter,setListFilter]=useState('All');
 
   const refreshSequence = useRef(0);
   const broadcastSequence = useRef(0);
@@ -95,9 +97,9 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
   }, [user?.id]);
 
   useEffect(() => {
-    if (focused) { void loadConversations(); void loadBroadcasts(); }
+    if (focused) { void loadConversations(); void loadBroadcasts();void readChatLabels(user?.id).then(setLabels); }
     return () => { refreshSequence.current++; broadcastSequence.current++; };
-  }, [focused, loadConversations, loadBroadcasts]);
+  }, [focused, loadConversations, loadBroadcasts,user?.id]);
 
   useEffect(() => socketService.subscribeToConnection((connected) => {
     setIsOnline(connected);
@@ -121,7 +123,8 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
       lastMessageAt:broadcastPreviews[broadcastList.id]?.at ?? broadcastList.updatedAt,
       lastMessagePreview:broadcastPreviews[broadcastList.id]?.body ?? broadcastList.recipientCount+' recipients'})),
   ];
-  const filtered = items.filter(item => item.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+  const listNames=[...new Set(Object.values(labels).flatMap(label=>label.lists??[]))];
+  const filtered = items.filter(item => item.title.toLowerCase().includes(searchQuery.trim().toLowerCase())&&(listFilter==='All'||Boolean(item.conversation&&(listFilter==='Favorites'?labels[item.conversation.id]?.favorite:labels[item.conversation.id]?.lists?.includes(listFilter)))))
     .sort((a,b) => Number(b.conversation?.isPinned ?? false) - Number(a.conversation?.isPinned ?? false) ||
       (Date.parse(b.lastMessageAt ?? '') || 0) - (Date.parse(a.lastMessageAt ?? '') || 0));
 
@@ -175,6 +178,9 @@ export const ChatsTabScreen: React.FC<Props> = ({ navigation }) => {
         />
       </View>
 
+      {(Object.values(labels).some(label=>label.favorite)||listNames.length>0)&&<View style={{flexDirection:'row',flexWrap:'wrap',gap:7,paddingHorizontal:14,paddingBottom:10}}>
+        {['All','Favorites',...listNames].map(label=><Pressable key={label} accessibilityRole="button" accessibilityLabel={'Filter '+label} onPress={()=>setListFilter(label)} style={{paddingHorizontal:13,paddingVertical:8,borderRadius:20,backgroundColor:listFilter===label?theme.colors.emerald:theme.colors.surface}}><Text style={{color:listFilter===label?'#fff':theme.colors.textPrimary}}>{label}</Text></Pressable>)}
+      </View>}
       <FlatList
         data={filtered}
         keyExtractor={(item) => item.key}

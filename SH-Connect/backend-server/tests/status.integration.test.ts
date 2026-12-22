@@ -16,13 +16,17 @@ test('status text, photo and video enforce the publication audience and media ac
   const migration = await readFile(new URL('../../database/migrations/002_status_audience_and_media.sql',import.meta.url),'utf8');
   await pg.exec(migration);
   await pg.exec(migration);
+  await pg.exec(await readFile(new URL('../../database/migrations/003_encrypted_media.sql',import.meta.url),'utf8'));
 
   const ids = [randomUUID(),randomUUID(),randomUUID(),randomUUID()];
+  const devices=new Map(ids.map(id=>[id,randomUUID()]));
   const [owner,selected,other,stranger] = ids;
   for (const [index,id] of ids.entries()) {
     await pg.query('INSERT INTO users(id,phone_e164,phone_sha256,email,username) VALUES ($1,$2,$3,$4,$5)',
       [id,`+97155500000${index}`,String(index).repeat(64),`test${index}@example.test`,`tester${index}`]);
     await pg.query('INSERT INTO user_profiles(user_id,full_name) VALUES ($1,$2)',[id,`Tester ${index}`]);
+    await pg.query('INSERT INTO devices(id,user_id) VALUES($1,$2)',[devices.get(id),id]);
+    await pg.query("INSERT INTO auth_sessions(user_id,device_id,refresh_token_sha256,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '1 day')",[id,devices.get(id),randomUUID().replace(/-/g,'').repeat(2)]);
     if (index===1 || index===2) await pg.query(
       'INSERT INTO user_contacts(owner_user_id,contact_user_id,saved_name,phone_sha256) VALUES ($1,$2,$3,$4)',
       [owner,id,`Contact ${index}`,String(index).repeat(64)]);
@@ -43,7 +47,7 @@ test('status text, photo and video enforce the publication audience and media ac
   await once(server,'listening');
   t.after(async () => { server.close(); await pool.end(); await socket.stop(); await pg.close(); });
   const url=`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/status`;
-  const tokens = new Map(ids.map(id=>[id,issueAccessToken(id,randomUUID())]));
+  const tokens = new Map(ids.map(id=>[id,issueAccessToken(id,devices.get(id)!)]));
 
   const expected=(scope:string,ids:string[])=>JSON.stringify([scope,ids]);
   async function request(viewer:string | undefined, path='', options:RequestInit={}) {

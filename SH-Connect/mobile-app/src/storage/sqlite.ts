@@ -66,6 +66,7 @@ export async function initializeLocalDatabase(): Promise<void> {
       retry_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS local_chat_clears(conversation_id TEXT PRIMARY KEY NOT NULL,cleared_at TEXT NOT NULL);
 
     CREATE TABLE IF NOT EXISTS local_contacts (
       id TEXT PRIMARY KEY NOT NULL,
@@ -96,9 +97,28 @@ export async function initializeLocalDatabase(): Promise<void> {
   const columns=await db.getAllAsync<{name:string}>('PRAGMA table_info(local_messages)');
   if(!columns.some(column=>column.name==='is_view_once'))await db.execAsync('ALTER TABLE local_messages ADD COLUMN is_view_once INTEGER NOT NULL DEFAULT 0');
   if(!columns.some(column=>column.name==='view_once_opened_at'))await db.execAsync('ALTER TABLE local_messages ADD COLUMN view_once_opened_at TEXT');
+  if(!columns.some(column=>column.name==='is_starred'))await db.execAsync('ALTER TABLE local_messages ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0');
 }
 
 export const localDb = {
+  async isMessageCleared(conversationId:string,createdAt:string):Promise<boolean>{
+    const db=await getDb();
+    return Boolean(await db.getFirstAsync('SELECT 1 FROM local_chat_clears WHERE conversation_id=? AND julianday(?)<=julianday(cleared_at)',[conversationId,createdAt]));
+  },
+  async clearChat(conversationId:string,before:string,removeAll=false):Promise<void>{
+    if(!Number.isFinite(Date.parse(before)))throw new Error('Invalid clear time.');
+    const db=await getDb();
+    await db.withTransactionAsync(async()=>{
+      await db.runAsync('INSERT INTO local_chat_clears(conversation_id,cleared_at) VALUES(?,?) ON CONFLICT(conversation_id) DO UPDATE SET cleared_at=MAX(cleared_at,excluded.cleared_at)',[conversationId,before]);
+      await db.runAsync('DELETE FROM local_messages WHERE conversation_id=? AND (?=1 OR julianday(created_at)<=julianday(?))',[conversationId,removeAll?1:0,before]);
+      await db.runAsync('DELETE FROM pending_outbox WHERE conversation_id=? AND julianday(created_at)<=julianday(?)',[conversationId,before]);
+      await db.runAsync('UPDATE local_conversations SET last_message_preview=NULL,last_message_at=NULL,unread_count=0 WHERE id=?',[conversationId]);
+    });
+  },
+  async toggleStar(messageId:string):Promise<void>{
+    const db=await getDb();
+    await db.runAsync('UPDATE local_messages SET is_starred=1-is_starred WHERE id=? AND is_view_once=0 AND deleted_for_everyone=0',[messageId]);
+  },
   async upsertConversations(items: Conversation[]): Promise<void> {
     const db = await getDb();
     await db.withTransactionAsync(async () => {
@@ -197,6 +217,7 @@ export const localDb = {
   },
 
   async saveMessage(msg: ChatMessage): Promise<void> {
+    if(await this.isMessageCleared(msg.conversationId,msg.createdAt))return;
     const db = await getDb();
     await db.runAsync(
       `INSERT INTO local_messages (
@@ -276,6 +297,7 @@ export const localDb = {
       isEdited: Boolean(r.is_edited),
       deletedForEveryone: Boolean(r.deleted_for_everyone),
       isViewOnce:Boolean(r.is_view_once),
+      isStarred:Boolean(r.is_starred),
       viewOnceOpenedAt:r.view_once_opened_at?String(r.view_once_opened_at):null,
       createdAt: String(r.created_at),
     }));
@@ -419,6 +441,7 @@ export const localDb = {
       DELETE FROM local_contacts;
       DELETE FROM e2ee_sessions;
       DELETE FROM group_sender_keys;
+      DELETE FROM local_chat_clears;
     `);
   },
 };

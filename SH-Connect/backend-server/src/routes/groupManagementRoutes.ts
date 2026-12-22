@@ -63,6 +63,7 @@ groupManagementRouter.patch('/:groupId', async (req: AuthenticatedRequest, res) 
       onlyAdminsAddMembers: z.boolean().optional(),
       memberApproval: z.boolean().optional(),
       allowCalls: z.boolean().optional(),
+      restrictedChat: z.boolean().optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) {
@@ -80,6 +81,7 @@ groupManagementRouter.patch('/:groupId', async (req: AuthenticatedRequest, res) 
       'onlyAdminsAddMembers',
       'memberApproval',
       'allowCalls',
+      'restrictedChat',
     ].some((key) => key in data);
     if (!group || (!admin(group.role) && (group.only_admins_edit_info || permissionChange))) {
       await client.query('ROLLBACK');
@@ -91,7 +93,7 @@ groupManagementRouter.patch('/:groupId', async (req: AuthenticatedRequest, res) 
       avatar_url=CASE WHEN $4 THEN $5 ELSE avatar_url END,
       only_admins_can_send=COALESCE($6,only_admins_can_send),only_admins_edit_info=COALESCE($7,only_admins_edit_info),
       only_admins_add_members=COALESCE($8,only_admins_add_members),member_approval=COALESCE($9,member_approval),
-      allow_calls=COALESCE($10,allow_calls),updated_at=NOW() WHERE id=$1`,
+      allow_calls=COALESCE($10,allow_calls),restricted_chat=COALESCE($11,restricted_chat),updated_at=NOW() WHERE id=$1`,
       [
         req.params.groupId,
         data.name ?? null,
@@ -103,6 +105,7 @@ groupManagementRouter.patch('/:groupId', async (req: AuthenticatedRequest, res) 
         data.onlyAdminsAddMembers ?? null,
         data.memberApproval ?? null,
         data.allowCalls ?? null,
+        data.restrictedChat ?? null,
       ]
     );
     await client.query(

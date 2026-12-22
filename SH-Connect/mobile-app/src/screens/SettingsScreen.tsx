@@ -39,7 +39,8 @@ import {
   checkBiometricCapability,
   promptBiometricUnlock,
 } from '@/services/biometricLock';
-import { voxaSecurityApi } from '@/services/apiClient';
+import { apiRequest,voxaSecurityApi } from '@/services/apiClient';
+import {callAudio} from '@/services/callAudio';
 import { keystore } from '@/storage/keystore';
 import { localDb } from '@/storage/sqlite';
 import { ConnectedDeviceSession } from '@/types/models';
@@ -576,6 +577,15 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           <TouchableOpacity style={styles.row} onPress={() => void Linking.openSettings()}>
             <Text style={{ color: theme.colors.emerald }}>Open Android notification settings</Text>
           </TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={()=>callAudio?.incomingCallSettings()}>
+            <Text style={{color:theme.colors.emerald}}>Incoming call screen permission</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.row} onPress={async()=>{
+            try{
+              const [server,phone]=await Promise.all([apiRequest<{pushConfigured:boolean}>('/health'),callAudio?.notificationStatus()]);
+              Alert.alert('Notification readiness','Server: '+(server.pushConfigured?'configured':'setup pending')+'\nPhone notifications: '+(phone?.enabled?'allowed':'check Android settings')+'\nIncoming call screen: '+(phone?.fullScreenAllowed?'allowed':'check Android permission'));
+            }catch(error){Alert.alert('Notification readiness',(error as Error).message);}
+          }}><Text style={{color:theme.colors.emerald}}>Check notification readiness</Text></TouchableOpacity>
         </View>
       </ScrollView>
     );

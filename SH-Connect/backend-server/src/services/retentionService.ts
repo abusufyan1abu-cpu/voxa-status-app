@@ -7,6 +7,13 @@ export async function purgeExpiredData(): Promise<void> {
   try {
     await pool.query('DELETE FROM encrypted_media WHERE expires_at<=NOW()');
     await pool.query('DELETE FROM pending_calls WHERE expires_at<=NOW()');
+    await pool.query('DELETE FROM group_call_signals WHERE expires_at<=NOW()');
+    await pool.query('DELETE FROM group_reports WHERE expires_at<=NOW()');
+    await pool.query("DELETE FROM email_verifications WHERE expires_at<NOW()-INTERVAL '1 day'");
+    await pool.query("DELETE FROM security_audit_logs WHERE created_at<NOW()-INTERVAL '90 days'");
+    await pool.query("UPDATE group_call_participants SET state='missed' WHERE state='invited' AND last_seen_at<NOW()-INTERVAL '60 seconds'");
+    await pool.query("UPDATE group_call_participants SET state='left',left_at=NOW() WHERE state='joined' AND last_seen_at<NOW()-INTERVAL '2 minutes'");
+    await pool.query("UPDATE group_calls SET state='ended',ended_at=NOW() WHERE state='active' AND NOT EXISTS(SELECT 1 FROM group_call_participants p WHERE p.call_id=group_calls.id AND p.state='joined')");
     await pool.query('DELETE FROM status_updates WHERE expires_at<=NOW()');
     await pool.query(`DELETE FROM messages m WHERE m.expires_at<=NOW()
       OR (m.created_at<NOW()-INTERVAL '7 days'

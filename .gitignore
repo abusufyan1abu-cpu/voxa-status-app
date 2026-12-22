@@ -11,5 +11,11 @@ google-services.json
 *.keystore
 *.p12
 *.pem
+*.key
+*-adminsdk-*.json
+*service-account*.json
+*serviceAccount*.json
+.voxa-secrets/
+release-signing*.json
 .expo/
 SH-Connect/mobile-app/android/

@@ -314,6 +314,8 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const groupMessage={clientTempId:randomUUID(),conversationId:groupConversation.id,type:'text',
     ciphertextEnvelope:{kind:'group',recipients:{[b.user.id]:{ciphertextB64:'Z3JvdXAgdHJhbnNwb3J0'}}}};
   try{
+    groupSender.ws.send('4290'+JSON.stringify(['message:read',null]));
+    assert.equal((await groupSender.receive('4390'))[0].ok,false);
     groupSender.ws.send('4291'+JSON.stringify(['message:send',groupMessage]));
     const [ack]=await groupSender.receive('4391');assert.equal(ack.ok,true);
     const [event,received]=await groupReceiver.receive('42');
@@ -345,6 +347,62 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   await call('/groups/'+selected.groupId+'/events',undefined,c.accessToken,403);
   assert.equal((await call('/groups/'+selected.groupId,undefined,b.accessToken)).group.name,'Updated group');
   await call('/groups/'+selected.groupId,{name:'Forbidden change'},b.accessToken,403,'PATCH');
+  // Group tools operate on the authenticated member's real records, not other members' copies.
+  const chatPath='/conversations/'+groupConversation.id;
+  const groupPath='/groups/'+selected.groupId;
+  assert.equal((await call(chatPath+'/options',undefined,a.accessToken)).saveToPhotos,'default');
+  await call(chatPath+'/options',{mutedUntil:'2099-01-01T00:00:00.000Z',saveToPhotos:'never'},a.accessToken,200,'PUT');
+  assert.equal((await call(chatPath+'/options',undefined,a.accessToken)).saveToPhotos,'never');
+  assert.equal((await call(chatPath+'/options',undefined,b.accessToken)).mutedUntil,null);
+  await call(chatPath+'/options',{saveToPhotos:'always'},c.accessToken,403,'PUT');
+  await call(groupPath,{restrictedChat:true},b.accessToken,403,'PATCH');
+  await call(groupPath,{restrictedChat:true},a.accessToken,200,'PATCH');
+  assert.equal((await call(chatPath+'/options',undefined,b.accessToken)).restricted,true);
+  await call(chatPath+'/options',{saveToPhotos:'always'},b.accessToken,403,'PUT');
+  await call(groupPath+'/member-tag',{tag:'Sales team'},b.accessToken,200,'PUT');
+  assert.equal((await call(groupPath+'/members',undefined,a.accessToken)).members.find(member=>member.userId===b.user.id).memberTag,'Sales team');
+  await call(groupPath+'/report',{reason:'spam',detail:'Authorized local test report'},c.accessToken,403);
+  const report=await call(groupPath+'/report',{reason:'spam',detail:'Authorized local test report'},b.accessToken,201);
+  assert.ok(report.id);assert.equal(report.status,'open');
+  assert.equal((await pool.query('SELECT reason,detail FROM group_reports WHERE id=$1',[report.id])).rows[0].reason,'spam');
+  await call(chatPath+'/clear',{},a.accessToken,400);
+  await call(chatPath+'/clear',{confirmClear:true},c.accessToken,403);
+  const beforeClear=(await call(chatPath+'/messages',undefined,b.accessToken)).messages.length;
+  assert.ok(beforeClear>0);
+  assert.ok((await call(chatPath+'/clear',{confirmClear:true},a.accessToken)).clearedBefore);
+  assert.equal((await call(chatPath+'/messages',undefined,a.accessToken)).messages.length,0);
+  assert.equal((await call(chatPath+'/messages',undefined,b.accessToken)).messages.length,beforeClear);
+  // Real database/signaling lifecycle. Native media transport is tested separately on devices.
+  await call(groupPath,{allowCalls:false},a.accessToken,200,'PATCH');
+  await call(groupPath+'/calls',{callType:'audio',recipientIds:[b.user.id]},a.accessToken,403);
+  await call(groupPath,{allowCalls:true},a.accessToken,200,'PATCH');
+  await call(groupPath+'/calls',{callType:'audio',recipientIds:[]},a.accessToken,400);
+  const room=await call(groupPath+'/calls',{callType:'video',recipientIds:[b.user.id,b.user.id]},a.accessToken,201);
+  assert.equal(room.invited,1);
+  const callPath='/group-calls/'+room.callId;
+  assert.equal((await call(groupPath+'/calls/active',undefined,b.accessToken)).call.callId,room.callId);
+  assert.ok((await call('/group-calls/incoming',undefined,b.accessToken)).calls.some(item=>item.callId===room.callId));
+  await call(callPath,undefined,c.accessToken,403);
+  await call(callPath+'/join',{},c.accessToken,403);
+  await call(callPath+'/signal',{targetUserId:b.user.id,type:'offer',sdp:{type:'offer',sdp:'fixture-sdp'}},a.accessToken,403);
+  await call(callPath+'/join',{},b.accessToken);
+  assert.equal((await call(callPath,undefined,a.accessToken)).participants.filter(p=>p.state==='joined').length,2);
+  await call(callPath+'/signal',{targetUserId:c.user.id,type:'offer',sdp:{type:'offer',sdp:'fixture-sdp'}},a.accessToken,403);
+  const signal=await call(callPath+'/signal',{targetUserId:b.user.id,type:'offer',sdp:{type:'offer',sdp:'fixture-sdp'}},a.accessToken);
+  const deliveredSignals=await call(callPath+'/signals?after=0',undefined,b.accessToken);
+  assert.equal(deliveredSignals.signals.length,1);assert.equal(deliveredSignals.signals[0].id,signal.id);
+  assert.equal((await call(callPath+'/signals?after=0',undefined,a.accessToken)).signals.length,0);
+  await call(callPath+'/heartbeat',{muted:true,videoEnabled:false},b.accessToken);
+  assert.equal((await call(callPath,undefined,a.accessToken)).participants.find(p=>p.userId===b.user.id).muted,true);
+  await call(callPath+'/leave',{},b.accessToken);
+  await call(callPath+'/signal',{targetUserId:b.user.id,type:'ice',candidate:{candidate:'fixture'}},a.accessToken,403);
+  await call(callPath+'/leave',{},a.accessToken);
+  assert.equal((await call(callPath,undefined,a.accessToken)).call.state,'ended');
+  await call(callPath+'/join',{},b.accessToken,403);
+  assert.ok((await call('/group-calls/history',undefined,b.accessToken)).calls.some(item=>item.callId===room.callId&&item.outcome==='answered'));
+  await call('/group-calls/history',{},b.accessToken,200,'DELETE');
+  assert.equal((await call('/group-calls/history',undefined,b.accessToken)).calls.length,0);
+  assert.equal((await call('/group-calls/history',undefined,a.accessToken)).calls.length,1);
   await call('/groups/'+selected.groupId+'/exit',{},a.accessToken);
   assert.equal((await call('/groups/'+selected.groupId,undefined,b.accessToken)).group.role,'owner');
   await call('/groups/'+selected.groupId,{confirmDelete:true},b.accessToken,200,'DELETE');
@@ -403,4 +461,6 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
     await call('/broadcasts/lists/'+list.id+'/send',{...dispatch,campaignId:randomUUID()},c.accessToken,404);
     }finally{for(const target of connectedTargets)target.ws.close();}
   }
+  await call('/auth/logout',{},owner.accessToken);
+  await call('/conversations',undefined,owner.accessToken,401);
 });

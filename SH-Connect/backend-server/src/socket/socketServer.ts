@@ -6,26 +6,36 @@ import { pool } from '../db/pool.js';
 import { sendPushNotificationToUser } from '../services/pushService.js';
 import {saveCallSignal} from '../services/callState.js';
 import {deleteOwnMessage} from '../services/messageDeletion.js';
+import {activeSocketSession} from '../middleware/auth.js';
+import {callOfferBudget,globalSocketBudget,globalSocketByteBudget,handshakeBudget,messageWork,receiptWork,socketByteBudget,socketClientAddress,socketEventBudget} from '../middleware/trafficGuard.js';
 
 export function createSocketServer(httpServer: HttpServer): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
-    maxHttpBufferSize:16*1024*1024,
+    maxHttpBufferSize:8*1024*1024,
+    perMessageDeflate:false,
+    allowRequest:(request,callback)=>callback(null,handshakeBudget.take(socketClientAddress(request)).allowed),
     cors: {
       origin: config.allowedOrigins,
       credentials: true,
     },
   });
 
-  io.use((socket, next) => {
+  io.use(async(socket, next) => {
     const token = socket.handshake.auth?.token as string | undefined;
     if (!token) {
       next(new Error('Unauthorized'));
       return;
     }
     try {
-      const decoded = jwt.verify(token, config.jwtAccessSecret) as { sub: string; did: string };
+      const decoded = jwt.verify(token, config.jwtAccessSecret) as { sub: string; did: string;exp:number };
+      if(typeof decoded.sub!=='string'||typeof decoded.did!=='string'||typeof decoded.exp!=='number')throw new Error('Invalid account claims.');
+      if(!await activeSocketSession(decoded.sub,decoded.did))throw new Error('Session inactive.');
+      const address=socketClientAddress(socket.request);
+      if(io.sockets.sockets.size>=200||(io.sockets.adapter.rooms.get('user:'+decoded.sub)?.size??0)>=12||[...io.sockets.sockets.values()].filter(peer=>peer.data.clientIp===address).length>=48){next(new Error('VOXA is busy. Please retry shortly.'));return;}
       socket.data.userId = decoded.sub;
+      socket.data.clientIp=address;
       socket.data.deviceId = decoded.did;
+      socket.data.expiresAt=decoded.exp*1000;
       next();
     } catch {
       next(new Error('Invalid token'));
@@ -35,6 +45,20 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
   io.on('connection', async (socket) => {
     const userId = socket.data.userId as string;
     socket.join(`user:${userId}`);
+    const expiry=setTimeout(()=>socket.conn.close(),Math.max(1,socket.data.expiresAt-Date.now()));
+    const sessionCheck=setInterval(()=>{void activeSocketSession(userId,socket.data.deviceId).then(active=>{if(!active)socket.conn.close();}).catch(()=>{});},60000);
+    socket.on('disconnect',()=>{clearTimeout(expiry);clearInterval(sessionCheck);});
+    socket.use((packet,next)=>{
+      const event=packet[0],payload=packet[1];
+      if(['message:send','message:delete-everyone','message:delivered','message:read','call:signal'].includes(event)&&(!payload||typeof payload!=='object'||Array.isArray(payload))){
+        const ack=packet.at(-1);if(typeof ack==='function')ack({ok:false,error:'Invalid event payload.'});return;
+      }
+      const ack=packet.at(-1);const cost=Math.max(1,Math.ceil(Buffer.byteLength(JSON.stringify(packet.slice(1).filter(item=>typeof item!=='function')))/65536));
+      if(!globalSocketBudget.take('events').allowed||!socketEventBudget.take(userId).allowed||!globalSocketByteBudget.take('bytes',cost).allowed||!socketByteBudget.take(userId,cost).allowed){
+        if(typeof ack==='function')ack({ok:false,error:'Too much traffic. Please retry shortly.'});return;
+      }
+      next();
+    });
 
     const updatePresence = () => {
       const room = io.sockets.adapter.rooms.get(`user:${userId}`);
@@ -76,6 +100,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
         },
         ack?: (res: { ok: boolean; serverId?: string; status?: string; error?: string }) => void
       ) => {
+        const release=messageWork.enter(userId);if(!release){ack?.({ok:false,error:'VOXA is busy. Your message can be retried.'});return;}
         try {
           if (
             !payload?.ciphertextEnvelope ||
@@ -223,14 +248,14 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
               createdAt: msgRes.rows[0].created_at.toISOString(),
             });
             // Privacy-preserving push alert: never leak plaintext contents to FCM
-            await sendPushNotificationToUser(rid, 'VOXA', 'New encrypted message', {
+            void sendPushNotificationToUser(rid, 'VOXA', 'New encrypted message', {
               type: 'message',
               conversationId: payload.conversationId,
-            });
+            }).catch(()=>{});
           }
         } catch {
           ack?.({ ok: false });
-        }
+        }finally{release();}
       }
     );
 
@@ -239,6 +264,8 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     });
 
     async function reportReceipt(messageId: string, status: 'delivered' | 'read') {
+      const release=receiptWork.enter(userId);if(!release)return;
+      try{
       if (!/^[0-9a-f-]{36}$/i.test(messageId)) return;
       let visibleStatus=status;
       if (status === 'read') {
@@ -272,6 +299,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       });
       await pool.query(`UPDATE broadcast_delivery_records SET status=$3,updated_at=NOW()
         WHERE message_id=$1 AND recipient_user_id=$2 AND status<>'read'`,[messageId,userId,visibleStatus]);
+      }finally{release();}
     }
 
     socket.on('message:delivered', ({messageId}: {messageId:string}) => {
@@ -320,6 +348,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
       const room = `user:${signal.targetUserId}`;
       let destination: string | string[] = room;
       if (signal.type === 'offer') {
+        if(!callOfferBudget.take(userId).allowed){ack?.({ok:false,error:'Too many call attempts. Please wait before calling again.'});return;}
         await saveCallSignal(userId,signal.targetUserId,signal);
         destination = (await io.in(room).fetchSockets())
           .filter(device => device.data.callsAvailable !== false)
@@ -333,6 +362,9 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
         }
       } else {
         await saveCallSignal(userId,signal.targetUserId,signal);
+        if(signal.type==='hangup')void sendPushNotificationToUser(signal.targetUserId,'VOXA','Call ended',{
+          type:'call-cancel',callId:String(signal.callId),
+        }).catch(()=>false);
       }
       io.to(destination).emit('call:signal', {
         ...signal,

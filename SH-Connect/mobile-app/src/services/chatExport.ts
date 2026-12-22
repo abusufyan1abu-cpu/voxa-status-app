@@ -1,8 +1,10 @@
 import {Platform, Share} from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import {localDb} from '@/storage/sqlite';
+import {getChatOptions} from './groupChatTools';
 
 export async function exportChat(conversationId:string,title:string):Promise<boolean> {
+  if((await getChatOptions(conversationId)).restricted)throw new Error('Restricted chat prevents exporting this conversation.');
   const messages=(await localDb.getMessages(conversationId)).filter(message=>!message.deletedForEveryone&&!message.isViewOnce);
   const text=title+'\n\n'+messages.map(message=>new Date(message.createdAt).toLocaleString()+' · '+
     (message.senderName||message.senderId)+'\n'+(message.type==='text'?message.body:

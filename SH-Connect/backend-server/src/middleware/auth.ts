@@ -3,6 +3,8 @@ import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
+import {authenticatedTraffic} from './trafficGuard.js';
+const authenticatedRequests=new WeakSet<object>();
 
 export interface AuthenticatedRequest extends Request {
   auth?: {
@@ -28,6 +30,7 @@ export async function requireAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  if(authenticatedRequests.has(req)){next();return;}
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) {
     res.status(401).json({ code: 'UNAUTHORIZED', message: 'Bearer token required.' });
@@ -37,19 +40,28 @@ export async function requireAuth(
   const token = header.slice(7);
   try {
     const decoded = jwt.verify(token, config.jwtAccessSecret) as { sub: string; did: string };
-    const statusRes = await pool.query<{ account_status: string }>(
-      `SELECT account_status FROM users WHERE id = $1`,
-      [decoded.sub]
+    if(typeof decoded.sub!=='string'||typeof decoded.did!=='string')throw new Error('Invalid account claims.');
+    const statusRes = await pool.query<{ account_status: string; active_session:boolean }>(
+      `SELECT account_status,EXISTS(SELECT 1 FROM auth_sessions s WHERE s.user_id=u.id AND s.device_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW()) AS active_session FROM users u WHERE id = $1`,
+      [decoded.sub,decoded.did]
     );
     if (!statusRes.rows[0] || statusRes.rows[0].account_status !== 'active') {
       res.status(403).json({ code: 'ACCOUNT_INACTIVE', message: 'Account is suspended or deleted.' });
       return;
     }
+    if(!statusRes.rows[0].active_session){res.status(401).json({code:'SESSION_REVOKED',message:'This device session is no longer active.'});return;}
     req.auth = { userId: decoded.sub, deviceId: decoded.did };
+    if(!authenticatedTraffic(req,res))return;
+    authenticatedRequests.add(req);
     next();
   } catch {
     res.status(401).json({ code: 'INVALID_TOKEN', message: 'Access token invalid or expired.' });
   }
+}
+export async function activeSocketSession(userId:string,deviceId:string){
+  const result=await pool.query(`SELECT 1 FROM users u JOIN auth_sessions s ON s.user_id=u.id
+    WHERE u.id=$1 AND u.account_status='active' AND s.device_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW()`,[userId,deviceId]);
+  return Boolean(result.rowCount);
 }
 
 export function requireOwnerAdmin(req: Request, res: Response, next: NextFunction): void {

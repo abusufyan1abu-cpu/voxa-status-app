@@ -1,3 +1,4 @@
+import 'express-async-errors';
 import http from 'http';
 import cors from 'cors';
 import express from 'express';
@@ -14,11 +15,16 @@ import { statusRouter } from './routes/statusRoutes.js';
 import { initFirebasePushOnly,isPushConfigured } from './services/pushService.js';
 import { createSocketServer } from './socket/socketServer.js';
 import {startRetention} from './services/retentionService.js';
+import {ingressGuard} from './middleware/trafficGuard.js';
 
 const app = express();
-app.set('trust proxy', 1);
+app.set('trust proxy', process.env.RENDER==='true'?1:false);
 
 app.use(helmet());
+app.disable('x-powered-by');
+app.disable('etag');
+app.use(ingressGuard());
+app.use('/api',(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
 app.use(
   cors({
     origin: config.allowedOrigins,
@@ -35,8 +41,11 @@ const otpLimiter = rateLimit({
   message: { code: 'RATE_LIMITED', message: 'Too many OTP requests. Try again later.' },
 });
 
+let healthCheck:Promise<boolean>|null=null;
+let lastHealth={at:0,ok:false};
 app.get('/health', async (_req, res) => {
-  const dbOk = await checkDatabaseHealth();
+  if(Date.now()-lastHealth.at>5000&&!healthCheck)healthCheck=checkDatabaseHealth().then(ok=>{lastHealth={at:Date.now(),ok};return ok;}).finally(()=>{healthCheck=null;});
+  const dbOk=healthCheck?await healthCheck:lastHealth.ok;
   res.status(dbOk ? 200 : 503).json({
     service: 'voxa-backend',
     status: dbOk ? 'ok' : 'degraded',
@@ -59,12 +68,22 @@ app.use('/api/v1/auth/email-otp/verify', rateLimit({
   message: { message: 'Too many attempts. Please wait and try again.' },
 }));
 app.use('/api/v1/auth', authRouter);
+app.use('/api/admin/login',rateLimit({windowMs:15*60*1000,max:10,standardHeaders:true,legacyHeaders:false,message:{message:'Too many administrator sign-in attempts. Please wait.'}}));
 app.use('/api/v1', settingsRouter);
 app.use('/api/v1', statusRouter);
 app.use('/api/v1', messagingRouter);
 app.use('/api/admin', adminRouter);
+app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
+  if(res.headersSent)return;
+  const status=(error as {status?:number}).status;
+  res.status(status===413?413:status===400?400:503).json({message:status===413?'Request is too large.':status===400?'Invalid request.':'Service temporarily unavailable. Please retry.'});
+});
 
 const httpServer = http.createServer(app);
+httpServer.headersTimeout=15000;
+httpServer.requestTimeout=120000;
+httpServer.keepAliveTimeout=5000;
+httpServer.maxHeadersCount=100;
 const io = createSocketServer(httpServer);
 app.set('io', io);
 

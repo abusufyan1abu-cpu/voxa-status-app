@@ -41,7 +41,8 @@ class VoxaCallModule(private val context: ReactApplicationContext) : ReactContex
 
   @ReactMethod fun ring() {
     context.runOnUiQueueThread {
-      if (ringtone != null || audio.ringerMode == AudioManager.RINGER_MODE_SILENT) return@runOnUiQueueThread
+      context.stopService(Intent(context, VoxaIncomingCallService::class.java))
+      if (ringtone != null || audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return@runOnUiQueueThread
       ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
       if (Build.VERSION.SDK_INT >= 28) ringtone?.isLooping = true
       ringtone?.play()
@@ -49,7 +50,38 @@ class VoxaCallModule(private val context: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod fun stopRinging() {
-    context.runOnUiQueueThread { ringtone?.stop(); ringtone = null }
+    context.runOnUiQueueThread { ringtone?.stop(); ringtone = null; context.stopService(Intent(context, VoxaIncomingCallService::class.java)) }
+  }
+
+  @ReactMethod fun incoming(callId: String, kind: String, expires: Double, promise: Promise) {
+    if (!Regex("^[a-fA-F0-9-]{36}$").matches(callId) || (kind != "call" && kind != "group-call") || expires <= System.currentTimeMillis()) {
+      promise.resolve(false); return
+    }
+    val service = Intent(context,VoxaIncomingCallService::class.java).putExtra("callId",callId).putExtra("kind",kind).putExtra("expires",expires.toLong())
+    try {
+      if(Build.VERSION.SDK_INT >= 26) context.startForegroundService(service) else context.startService(service)
+      promise.resolve(true)
+    } catch (error: Exception) {
+      try {
+        context.getSystemService(android.app.NotificationManager::class.java).notify(VoxaIncomingCallService.NOTIFICATION_ID,
+          VoxaIncomingCallService.makeNotification(context,callId,kind,(expires.toLong()-System.currentTimeMillis()).coerceIn(1,60000)))
+        promise.resolve(true)
+      } catch (ignored: Exception) { promise.reject("CALL_NOTIFICATION","Allow VOXA notifications in Android settings.") }
+    }
+  }
+  @ReactMethod fun cancelIncoming(callId: String) {
+    if(VoxaIncomingCallService.currentCallId==callId)context.stopService(Intent(context,VoxaIncomingCallService::class.java))
+  }
+  @ReactMethod fun notificationStatus(promise: Promise) {
+    val manager=context.getSystemService(android.app.NotificationManager::class.java)
+    val result=Arguments.createMap()
+    result.putBoolean("enabled",Build.VERSION.SDK_INT<24||manager.areNotificationsEnabled())
+    result.putBoolean("fullScreenAllowed",Build.VERSION.SDK_INT<34||manager.canUseFullScreenIntent())
+    promise.resolve(result)
+  }
+  @ReactMethod fun incomingCallSettings() {
+    val action=if(Build.VERSION.SDK_INT>=34) android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT else android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+    context.startActivity(Intent(action,Uri.parse("package:"+context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
   }
 
   @ReactMethod fun start(video: Boolean) {
@@ -101,6 +133,7 @@ class VoxaCallModule(private val context: ReactApplicationContext) : ReactContex
       ringtone?.stop()
       ringtone = null
       context.stopService(Intent(context, VoxaCallService::class.java))
+      context.stopService(Intent(context, VoxaIncomingCallService::class.java))
       proximity?.let { if (it.isHeld) it.release() }
       proximity = null
       if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
