@@ -1,5 +1,14 @@
 # VOXA current work — 22 December 2026
 
+## LATEST delivery — Universal 32/64-bit APK, 12:04 local
+
+- Owner explicitly requested ONE APK for both32-bit and64-bit Android, preserving all features. Rebuilt the existing1.0.7/code8 without feature-source/backend changes, with `-PreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64`.
+- NEW preferred share file: `../../outputs/VOXA-1.0.7-Universal.apk`, **164,402,235 bytes**, SHA256 `D5255F7D89B1AA1655F8A197BD607DADF00FF019095F8614210C15092DEC1BC9`. Android7+; all four processor types. Use this instead of the older99MB64-bit-only APK when sharing.
+- Build succeeded12m48s; same protected release signer/lineage, v2/v3 verification. All11 existing bundle/asset/DEX entries exactly match the64-bit1.0.7 baseline. All26 native modules exist for each processor type; all104 ELF headers verified, no64-bit module removed. Backup/cleartext protections and private-file exclusion checked.
+- Universal APK successfully updated the existing emulator installation without uninstall/data clear. Actual email sign-in screen visually inspected; no observed app AndroidRuntime/ReactNativeJS error. Cold emulator startup took15.571s, beyond am-start's15s wait, and Android SystemUI briefly showed its own ANR; chose Wait, then VOXA displayed normally. Do not claim performance sign-off.
+- Available emulator is Android14/zygote64 and cannot execute32-bit apps.32-bit native compilation/package checks passed; physical32-bit install/run and real two-phone calls remain unverified. No source feature was removed to support32-bit.
+- Detailed report: `../../outputs/VOXA-1.0.7-Universal-release-check.md`; inspected screenshot adjacent. New build log `../voxa107-apk-universal.log`; verifier `../voxa-verify-universal.ps1` and package-check log outside source. No new server deployment or push required. Temporary test emulator stopped after checks. No WhatsApp transmission in this build task.
+
 ## FINAL verified state — 11:35 local, supersedes the historical preparation notes below
 
 - Owner successfully pushed `b3bd7d72e50e0b0ff0465d6aa76799653fd8e881` using GitHub Desktop. Render deploy `dep-dcl27pijnfac73bp4v8g` is LIVE; real health reports emailConfigured:true and pushConfigured:true. Do not ask them to push that commit again or redeploy it unnecessarily.
