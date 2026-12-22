@@ -14,6 +14,7 @@
       "backgroundColor": "#0A192F"
     },
     "android": {
+      "allowBackup": false,
       "package": "com.voxa.app",
       "versionCode": 8,
       "adaptiveIcon": {

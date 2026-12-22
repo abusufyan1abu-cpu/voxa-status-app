@@ -1,5 +1,17 @@
 # VOXA current work — 22 December 2026
 
+## FINAL verified state — 11:35 local, supersedes the historical preparation notes below
+
+- Owner successfully pushed `b3bd7d72e50e0b0ff0465d6aa76799653fd8e881` using GitHub Desktop. Render deploy `dep-dcl27pijnfac73bp4v8g` is LIVE; real health reports emailConfigured:true and pushConfigured:true. Do not ask them to push that commit again or redeploy it unnecessarily.
+- FINAL share APK: `../../outputs/VOXA-1.0.7-Android64.apk`, 98,989,159 bytes, SHA256 `5AF07E87E0B8D8AA7BD4224AE88E0DEB1AFEA7C985D8A6CBFD0FB536305354F9`. Full release report is adjacent `VOXA-1.0.7-release-check.md`.
+- Latest Android hardening additionally disables backup/fullBackup/cleartext, with cloud/device-transfer exclusions. Final build succeeded and packaged manifest was checked. Protected signer/lineage finalization and v2/v3 verification PASSED.
+- Emulator Android14 upgraded directly from1.0.6 to1.0.7 without uninstall. Private sentinel survived. Real Firebase token obtained and kept private. Cold launch succeeded without observed app runtime error.
+- Real Google FCM message arrived as an Android notification while UI was backgrounded/screen asleep. Real high-priority call data push started native incoming-call short foreground service, high-importance ringtone/vibration notification2102 and Android recorded lock-screen call-activity launch. Background cancellation retest ended the service. Emulator has no audio; do not claim audible ringtone or a two-party media call was tested. No signed-in test account was used for the native push probe.
+- Physical two-phone acceptance, audio/video sensors and restrictive-network media calls remain pending. TURN is not configured. Do not mark the entire180-item master list complete. No WhatsApp transfer/physical phone install was done in this batch.
+- The two latest mobile hardening files and this checkpoint are saved in a local commit titled `Protect Android app backup and cleartext traffic`. That mobile-only follow-up has not been pushed yet; it does not block this APK or the live server. Server b3bd7d7 already includes active Firebase/traffic/group changes. Private signing/FCM files remain outside Git. Leave unrelated `.idea/` alone. Temporary QA instrumentation was uninstalled, test token removed, and our emulator stopped after checks.
+
+## Historical preparation notes (superseded by verified state above)
+
 The owner returned after restarting, and authorized finishing the existing Android app, Firebase, notification checks and a latest APK. They subsequently required applicable security and excess-traffic protection before release. Skip unrelated/nonapplicable checklist items and preserve existing working features. Urdu RTL responses. No physical phone is connected. Do not claim every master requirement is complete.
 
 ## Firebase actually configured
