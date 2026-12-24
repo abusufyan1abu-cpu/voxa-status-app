@@ -31,8 +31,21 @@ The admin changes are based on live source commit `7564e0c`. The original workin
 
 The integration tests use PGlite over a local PostgreSQL-compatible socket and the actual backend routers. Socket disconnection was tested through an actual local Socket.IO connection. Injected queue failures exercise error handling. Browser tests used a separate disposable database on loopback ports 5190 and 5188. Production customer accounts were not changed by these tests.
 
+## Live verification
+
+The owner approved deployment and a reversible live-account test. Render successfully deployed code revision `a59032a` in deployment `dep-dcmbhtjl550s73c3ms4g`.
+
+- The authenticated live panel loaded all three existing accounts.
+- Exact username, email and phone searches each returned the intended single account.
+- A previously active account was blocked through the confirmation dialog, read back as blocked, then immediately unblocked and read back as active.
+- The final overview showed three active accounts and zero blocked accounts.
+- The blocked-account filter correctly returned an empty result after restoration. All filters were cleared and the complete user list was left visible.
+- The final browser check showed no console errors, page overflow or overflowing metric cards.
+
+The live block test verified the administrative action and subsequent server state. Actual phone behavior during this live test was not observed. Socket disconnection and API denial were verified separately in the local integration test. No credentials or account identifiers are recorded here.
+
 ## Remaining external conditions
 
-Live user listing requires deployment of the admin API update. A production block/unblock test requires an explicitly designated disposable account. TURN service configuration and a real Redis queue require separate infrastructure setup where they are absent. This panel reports their current state. Distributed security remediation remains in the separate Phase 2 candidate.
+TURN and Redis are currently reported as not configured by the live server. They require separate infrastructure setup. The panel displays that state and avoids fabricated queue counts. Distributed security remediation remains in the separate Phase 2 candidate. Phase 3 work was not started.
 
 Run `npm run dev` in this directory to open the loopback owner panel at `http://127.0.0.1:5187`. The default proxy destination is the existing HTTPS backend. Administrator tokens are kept in application memory. Sign in again after a page reload.
