@@ -17,6 +17,7 @@ import { createSocketServer } from './socket/socketServer.js';
 import {startRetention} from './services/retentionService.js';
 import {ingressGuard} from './middleware/trafficGuard.js';
 import { callIceConfiguration, turnProvider } from './services/turnService.js';
+import { checkRegisteredPush } from './services/pushDiagnostics.js';
 
 const app = express();
 app.set('trust proxy', process.env.RENDER==='true'?1:false);
@@ -104,6 +105,9 @@ startRetention();
 
 httpServer.listen(config.port, () => {
   console.log(`VOXA backend listening on port ${config.port}`);
+  void checkRegisteredPush()
+    .then(summary => console.info('Push registration diagnostic', summary))
+    .catch(() => console.warn('Push registration diagnostic unavailable.'));
   // Non-blocking startup verification. Never log credentials, provider URLs or errors.
   if (turnProvider()) {
     void callIceConfiguration('server-startup', true)
