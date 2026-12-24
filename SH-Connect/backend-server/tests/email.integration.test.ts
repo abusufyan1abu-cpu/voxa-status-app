@@ -105,6 +105,13 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const a=await register('first','+971501234567');
   const b=await register('second','+12025550111');
   const c=await register('third','+447911123456');
+  await call('/calls/ice-credentials',undefined,undefined,401);
+  const defaultIce=await call('/calls/ice-credentials',undefined,a.accessToken);
+  assert.equal(defaultIce.iceTransportPolicy,'all');
+  assert.ok(defaultIce.iceServers.some((server:{urls:string})=>String(server.urls).startsWith('stun:')));
+  await pool.query('UPDATE user_privacy_settings SET calls_protect_ip=TRUE WHERE user_id=$1',[a.user.id]);
+  assert.equal((await call('/calls/ice-credentials',undefined,a.accessToken,503)).code,'TURN_UNAVAILABLE');
+  await pool.query('UPDATE user_privacy_settings SET calls_protect_ip=FALSE WHERE user_id=$1',[a.user.id]);
   assert.equal((await pool.query('SELECT id FROM verified_phone_numbers')).rowCount,0);
   const login=await code(a.user.email);
   assert.equal(login.user.id,a.user.id);

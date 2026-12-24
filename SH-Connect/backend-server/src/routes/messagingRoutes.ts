@@ -15,6 +15,7 @@ import {groupToolsRouter} from './groupToolsRoutes.js';
 import {groupCallRouter} from './groupCallRoutes.js';
 import {broadcastGuard,uploadGuard} from '../middleware/trafficGuard.js';
 import {assertMediaCapacity} from '../services/mediaCapacity.js';
+import { callIceConfiguration } from '../services/turnService.js';
 
 export const messagingRouter = express.Router();
 messagingRouter.use(requireAuth);
@@ -1102,20 +1103,12 @@ messagingRouter.get('/calls/ice-credentials', async (req: AuthenticatedRequest, 
   );
   const protectIp = Boolean(priv.rows[0]?.calls_protect_ip);
 
-  const iceServers: Array<Record<string, unknown>> = [];
-  if (!protectIp) {
-    iceServers.push({ urls: config.stunServerUrl || 'stun:stun.cloudflare.com:3478' });
+  res.set('Cache-Control', 'no-store');
+  try {
+    res.json(await callIceConfiguration(req.auth!.userId, protectIp));
+  } catch {
+    res.status(503).json({ code: 'TURN_UNAVAILABLE', message: 'Call relay is temporarily unavailable. Please retry.' });
   }
-  if (config.turnServerUrl && config.turnSharedSecret) {
-    const expiry = Math.floor(Date.now() / 1000) + 3600;
-    const username = `${expiry}:${req.auth!.userId}`;
-    const credential = crypto
-      .createHmac('sha1', config.turnSharedSecret)
-      .update(username)
-      .digest('base64');
-    iceServers.push({ urls: config.turnServerUrl, username, credential });
-  }
-  res.json({ iceServers, iceTransportPolicy: protectIp ? 'relay' : 'all' });
 });
 
 messagingRouter.get('/calls/history', async (req: AuthenticatedRequest, res) => {

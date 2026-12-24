@@ -21,6 +21,7 @@ export interface AdminOverview {
   databaseStatus: string;
   otpDeliveryStatus: string;
   callSignalingStatus: string;
+  broadcastDelivery?: { engine: 'postgresql'; redisWorkerUsed: boolean };
   totalUsers: number;
   activeUsers: number;
   suspendedUsers?: number;

@@ -24,6 +24,7 @@ export default function AdminDashboard({ token, initialOverview, onSignOut }: Da
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [testingRedis, setTestingRedis] = useState(false);
   const usersSection = useRef<HTMLElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
 
@@ -86,7 +87,7 @@ export default function AdminDashboard({ token, initialOverview, onSignOut }: Da
   const queueValue = queueVerified
     ? `${queue.waiting ?? '—'} / ${queue.active ?? '—'} / ${queue.failed ?? '—'}`
     : queueLabels[queue.status ?? ''] ?? 'Not verified';
-  const relayConfigured = overview.callSignalingStatus === 'coturn_configured';
+  const relayConfigured = ['coturn_configured', 'metered_configured'].includes(overview.callSignalingStatus);
   const metrics = [
     { label: 'Server', value: overview.serverStatus, tone: overview.serverStatus === 'online' ? 'good' : 'warn' },
     { label: 'Database', value: overview.databaseStatus, tone: overview.databaseStatus === 'connected' ? 'good' : 'warn' },
@@ -97,7 +98,7 @@ export default function AdminDashboard({ token, initialOverview, onSignOut }: Da
     { label: 'Stored message records', value: number.format(overview.totalMessagesProcessed) },
     { label: 'Email configuration', value: overview.otpDeliveryStatus === 'email_configured' ? 'Configured' : 'Setup required' },
     { label: 'Call relay (TURN)', value: relayConfigured ? 'Configured' : 'Not configured', tone: relayConfigured ? 'good' : 'warn' },
-    { label: 'Queue waiting / active / failed', value: queueValue, tone: queueVerified ? '' : 'warn' },
+    { label: 'Redis queue waiting / active / failed', value: queueValue, tone: queueVerified ? '' : 'warn' },
     { label: 'Host load (1 minute)', value: overview.system.cpuLoad1m.toFixed(2) },
     { label: 'Host memory used', value: `${overview.system.memoryUsedPercent}%` },
   ];
@@ -124,6 +125,25 @@ export default function AdminDashboard({ token, initialOverview, onSignOut }: Da
         {!relayConfigured && <p>TURN relay configuration is required for relay-assisted calling across networks.</p>}
         {!queueVerified && <p>Queue counters are shown after a verified connection. The displayed queue state is {queueValue.toLowerCase()}.</p>}
       </aside>}
+
+      <section className="panel" aria-label="Delivery infrastructure">
+        <div className="panel-heading"><div><h2>Delivery infrastructure</h2>
+          <p className="secondary">{overview.broadcastDelivery?.engine === 'postgresql'
+            ? 'Broadcasts use PostgreSQL for individual message delivery. Redis counters describe the separate queue.'
+            : 'Refresh after the server update to verify the broadcast delivery engine.'}</p>
+          <p className="secondary">TURN configuration still requires a relay connection test to verify calling. Free Redis storage has no restart persistence.</p>
+        </div><button type="button" disabled={!queueVerified || testingRedis} onClick={async () => {
+          setTestingRedis(true); setError('');
+          try {
+            const result = await adminRequest<{ verified: boolean }>('/integrations/redis-test', token, { method: 'POST' });
+            if (!result.verified) throw new Error('Redis verification failed.');
+            setNotice('Redis write, read and test-key cleanup verified on the live server.');
+          } catch (failure) {
+            if (failure instanceof AdminApiError && failure.status === 401) onSignOut();
+            setError((failure as Error).message);
+          } finally { setTestingRedis(false); }
+        }}>{testingRedis ? 'Testing Redis…' : 'Test Redis'}</button></div>
+      </section>
 
       <section className="panel" ref={usersSection} aria-labelledby="users-heading">
         <div className="panel-heading"><h2 id="users-heading">Users</h2>{users && <span>{number.format(users.total)} matching accounts</span>}</div>

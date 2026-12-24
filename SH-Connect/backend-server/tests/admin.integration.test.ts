@@ -79,6 +79,7 @@ test('owner user management with a real local PostgreSQL-compatible database and
 
   await t.test('owner authentication protects user records and action routes', async () => {
     await request('/api/admin/users', undefined, undefined, 401);
+    await request('/api/admin/integrations/redis-test', undefined, {}, 401);
     await request('/api/admin/users', userToken, undefined, 403);
     await request('/api/admin/users', 'invalid', undefined, 401);
     await request('/api/admin/login', undefined, { username: 'owner', passcode: 'incorrect' }, 401);
@@ -119,6 +120,9 @@ test('owner user management with a real local PostgreSQL-compatible database and
     assert.equal(overview.connectedDevices, 1);
     assert.equal(overview.broadcastQueue.status, 'not_configured');
     assert.equal(overview.broadcastQueue.waiting, null);
+    assert.deepEqual(overview.broadcastDelivery, { engine: 'postgresql', redisWorkerUsed: false });
+    assert.equal(overview.callSignalingStatus, 'stun_only_or_unconfigured');
+    await request('/api/admin/integrations/redis-test', ownerToken, {}, 503);
     assert.ok(overview.generatedAt);
   });
 

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import type { Server as SocketServer } from 'socket.io';
@@ -9,6 +10,7 @@ import { config, isEmailConfigured, isSmtpConfigured } from '../config/env.js';
 import { checkDatabaseHealth, pool } from '../db/pool.js';
 import { requireOwnerAdmin, verifyOwnerPasscode } from '../middleware/auth.js';
 import { broadcastQueue, redisConnection } from '../services/broadcastQueue.js';
+import { turnProvider } from '../services/turnService.js';
 
 async function readQueueHealth() {
   const unavailable = { waiting: null, active: null, failed: null };
@@ -109,7 +111,8 @@ adminRouter.get('/overview', async (_req, res) => {
     databaseStatus: dbHealthy ? 'connected' : 'offline',
     otpDeliveryStatus: isEmailConfigured() ? 'email_configured' : 'awaiting_email_credentials',
     smtpStatus: isSmtpConfigured() ? 'smtp_configured' : 'awaiting_smtp_credentials',
-    callSignalingStatus: config.turnServerUrl ? 'coturn_configured' : 'stun_only_or_unconfigured',
+    callSignalingStatus: turnProvider() ? `${turnProvider()}_configured` : 'stun_only_or_unconfigured',
+    broadcastDelivery: { engine: 'postgresql', redisWorkerUsed: false },
     totalUsers: userStats.rows[0]?.total || 0,
     activeUsers: userStats.rows[0]?.active || 0,
     suspendedUsers: userStats.rows[0]?.suspended || 0,
@@ -123,6 +126,28 @@ adminRouter.get('/overview', async (_req, res) => {
     },
     abuseReports: reportRows.rows,
   });
+});
+
+// A bounded, isolated write/read/cleanup probe. No customer keys or jobs are touched.
+adminRouter.post('/integrations/redis-test', async (_req, res) => {
+  if (!process.env.REDIS_URL || redisConnection.status !== 'ready') {
+    res.status(503).json({ verified: false, message: 'Redis is not connected.' });
+    return;
+  }
+  const key = `zevq:diagnostic:${randomUUID()}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      redisConnection.multi().set(key, 'probe', 'EX', 30).get(key).del(key).exec(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 3000); }),
+    ]);
+    if (!result || result.some(([error]) => error) || result[0][1] !== 'OK' || result[1][1] !== 'probe' || result[2][1] !== 1) {
+      throw new Error('Redis probe failed.');
+    }
+    res.json({ verified: true, checks: ['write', 'read', 'cleanup'], testedAt: new Date().toISOString() });
+  } catch {
+    res.status(503).json({ verified: false, message: 'Redis verification failed. Please retry.' });
+  } finally { if (timer) clearTimeout(timer); }
 });
 
 adminRouter.get('/users', async (req, res) => {
