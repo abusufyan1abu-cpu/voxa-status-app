@@ -63,10 +63,27 @@ Executed from the owner panel:
 
 The actual local backend regression includes broadcasts to 2, 5 and 10 synthetic recipients over local database and real Socket.IO connections; idempotent retries; duplicate recipient rejection; unauthorized sender rejection; and individual private message history. The same regression also covers call signaling. Email provider responses are test doubles; this is not live email delivery. TURN provider responses in `turn.test.ts` are controlled test responses; no live TURN relay was available at that stage.
 
+## Live TURN activation and relay verification
+
+On 24 December 2026, the owner completed Metered registration/email verification and created the `ZEVQ call relay` credential. The workspace is `zevq-sufyan`. Its Free TURN Trial is active at $0/month with a 500 MB monthly quota. The dashboard explicitly states that service stops when the free quota is exhausted until the next cycle. Auto-reload is Off; no payment card was added.
+
+The credential-scoped API key was transferred through the browser clipboard directly to the existing Render service's private `METERED_TURN_API_KEY` setting. Its value was not printed or saved in source/reports. `METERED_TURN_DOMAIN` is configured. Render deployment `dep-dcmc2fjl550s7386nga0`, revision `e13618a`, reached `live` after the environment update.
+
+A temporary loopback-only verifier at port 5191 used two actual Edge RTCPeerConnections with `iceTransportPolicy=relay`. It exchanged an actual data-channel nonce and verified nominated relay/relay candidate pairs on both peers. No microphone, camera, customer account, SDP or conversation content was collected. The temporary verifier is separate from the Android project and production source. Both peer connections were closed after each test. The credential input was cleared and the clipboard replaced with the non-sensitive local test address.
+
+| Actual test | Evidence | Result |
+| --- | --- | --- |
+| All TURN transports, selected UDP | `2026-12-24T06:57:51.054Z`, 1058 ms, both peers connected, both selected candidate pairs relay/relay, received bytes 969/512 | PASS |
+| TURN TLS only | `2026-12-24T06:58:28.796Z`, 867 ms, both peers connected, both selected candidate pairs relay/relay, received bytes 2432/2229 | PASS |
+
+An initial verifier attempt rejected the provider's JavaScript-formatted clipboard snippet before networking began. The ICE array was normalized as JSON without executing the snippet. The two successful tests above used that real credential configuration. This initial formatting failure was not a TURN connectivity failure.
+
+`src/server.ts` now performs one non-blocking configured-provider credential check at startup, reporting only a generic pass/fail line. This verifies the server can fetch and validate credentials, independently of the browser relay test; it does not prove phone media delivery.
+
 ## Remaining verification
 
-- Complete TURN provider account access and free-plan limits, configure the two backend variables and fetch real credentials.
-- Run forced-relay connectivity/data-channel verification, then audio/video calls between two physical Android devices on different networks.
+- Verify the new startup credential-provider result in the deployed server logs.
+- Test audio/video calls between two physical Android devices on different networks. Both real relay tests above were on one PC, not two Android phones. Android platform tools/attached phones were not available in this session.
 - Test actual phone broadcast receipt on the live service using owner-designated test accounts.
 - Record the live Redis diagnostic result after deploying its owner endpoint.
 

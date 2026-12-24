@@ -16,6 +16,7 @@ import { initFirebasePushOnly,isPushConfigured } from './services/pushService.js
 import { createSocketServer } from './socket/socketServer.js';
 import {startRetention} from './services/retentionService.js';
 import {ingressGuard} from './middleware/trafficGuard.js';
+import { callIceConfiguration, turnProvider } from './services/turnService.js';
 
 const app = express();
 app.set('trust proxy', process.env.RENDER==='true'?1:false);
@@ -103,4 +104,10 @@ startRetention();
 
 httpServer.listen(config.port, () => {
   console.log(`VOXA backend listening on port ${config.port}`);
+  // Non-blocking startup verification. Never log credentials, provider URLs or errors.
+  if (turnProvider()) {
+    void callIceConfiguration('server-startup', true)
+      .then(() => console.info('TURN credential provider check passed.'))
+      .catch(() => console.warn('TURN credential provider check failed.'));
+  }
 });
