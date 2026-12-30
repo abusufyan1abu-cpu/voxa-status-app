@@ -23,7 +23,9 @@ export const statusVisible = `s.expires_at > NOW()
        SELECT 1 FROM privacy_contact_exceptions ex WHERE ex.user_id = s.user_id AND ex.rule_type = 'status' AND ex.mode = 'exclude' AND ex.target_user_id = $1)))
    OR (ups.status_scope = 'only_with' AND EXISTS (
        SELECT 1 FROM privacy_contact_exceptions inc WHERE inc.user_id = s.user_id AND inc.rule_type = 'status' AND inc.mode = 'include' AND inc.target_user_id = $1)))))`;
-const statusUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 3, fieldSize: 4096 } });
+// Current Android clients send mediaType, textContent, expectedAudience and
+// clientRequestId alongside one file. Bound all five multipart parts explicitly.
+const statusUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4, parts: 5, fieldSize: 4096 } });
 const statusAudienceSchema = z.object({ scope: z.enum(['contacts', 'except', 'only_with']), ids: z.array(z.string().uuid()).max(100) });
 
 async function readStatusAudience(client: PoolClient, userId: string) {

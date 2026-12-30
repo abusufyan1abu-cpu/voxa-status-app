@@ -81,6 +81,8 @@ test('status text, photo and video enforce the publication audience and media ac
     const form=new FormData();
     form.append('mediaType',type);
     form.append('expectedAudience',audience);
+    form.append('textContent','Actual Android caption');
+    form.append('clientRequestId','streq_'+randomUUID());
     form.append('file',new Blob([Uint8Array.from(bytes)],{type:type==='image'?'image/png':'video/mp4'}),type==='image'?'photo.png':'video.mp4');
     return getId(await request(owner,'',{method:'POST',body:form}));
   }
