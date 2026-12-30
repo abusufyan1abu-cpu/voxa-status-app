@@ -1,3 +1,4 @@
+import {createSupportRouter} from './routes/supportRoutes.js';
 import 'express-async-errors';
 import http from 'http';
 import cors from 'cors';
@@ -52,6 +53,8 @@ app.get('/health', async (_req, res) => {
     service: 'voxa-backend',
     status: dbOk ? 'ok' : 'degraded',
     authentication: 'email-only',
+    clientFeatures: {statusViewerList:1,accountMetadata:1,supportMessages:isEmailConfigured()?1:0},
+    revision:process.env.RENDER_GIT_COMMIT?.slice(0,12)??null,
     emailConfigured: isEmailConfigured(),
     pushConfigured: isPushConfigured(),
   });
@@ -72,6 +75,7 @@ app.use('/api/v1/auth/email-otp/verify', rateLimit({
 app.use('/api/v1/auth', authRouter);
 app.use('/api/admin/login',rateLimit({windowMs:15*60*1000,max:10,standardHeaders:true,legacyHeaders:false,message:{message:'Too many administrator sign-in attempts. Please wait.'}}));
 app.use('/api/v1', settingsRouter);
+app.use('/api/v1', createSupportRouter());
 app.use('/api/v1', statusRouter);
 app.use('/api/v1', messagingRouter);
 app.use('/api/admin', adminRouter);

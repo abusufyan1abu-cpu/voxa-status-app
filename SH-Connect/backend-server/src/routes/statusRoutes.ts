@@ -101,7 +101,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
             s.background_color AS "backgroundColor", s.created_at AS "createdAt",
             s.expires_at AS "expiresAt",
             EXISTS(SELECT 1 FROM status_viewers seen WHERE seen.status_id=s.id AND seen.viewer_user_id=$1) AS viewed,
-            (SELECT COUNT(*)::int FROM status_viewers sv WHERE sv.status_id = s.id) AS "viewCount"
+            (SELECT COUNT(*)::int FROM status_viewers sv WHERE sv.status_id = s.id AND sv.viewer_user_id<>s.user_id) AS "viewCount"
      FROM status_updates s
      JOIN user_profiles p ON p.user_id = s.user_id
      LEFT JOIN user_privacy_settings privacy ON privacy.user_id = s.user_id
@@ -192,11 +192,28 @@ statusRouter.delete('/status/:id', async (req: AuthenticatedRequest, res) => {
 });
 
 statusRouter.post('/status/:id/view',async(req:AuthenticatedRequest,res)=>{
-  const id=z.string().uuid().safeParse(req.params.id);
-  if(!id.success){res.sendStatus(404);return;}
-  const result=await pool.query(`INSERT INTO status_viewers(status_id,viewer_user_id)
-    SELECT s.id,$1 FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id=s.user_id
-    WHERE s.id=$2 AND ${statusVisible} ON CONFLICT DO NOTHING RETURNING status_id`,[req.auth!.userId,id.data]);
-  res.json({recorded:Boolean(result.rowCount)});
+ const id=z.string().uuid().safeParse(req.params.id);if(!id.success){res.sendStatus(404);return;}
+ const result=await pool.query(`WITH allowed AS (
+ SELECT s.id,s.user_id FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id=s.user_id
+ WHERE s.id=$2 AND ${statusVisible}), inserted AS (
+ INSERT INTO status_viewers(status_id,viewer_user_id) SELECT id,$1 FROM allowed WHERE user_id<>$1
+ ON CONFLICT DO NOTHING RETURNING status_id)
+ SELECT EXISTS(SELECT 1 FROM allowed) AS allowed,
+ (EXISTS(SELECT 1 FROM inserted) OR EXISTS(SELECT 1 FROM status_viewers WHERE status_id=$2 AND viewer_user_id=$1)) AS recorded`,[req.auth!.userId,id.data]);
+ if(!result.rows[0]?.allowed){res.sendStatus(404);return;}
+ res.json({recorded:result.rows[0].recorded});
 });
 
+statusRouter.get('/status/:id/viewers',async(req:AuthenticatedRequest,res)=>{
+ const id=z.string().uuid().safeParse(req.params.id),page=z.coerce.number().int().min(0).max(200).safeParse(req.query.page??0);
+ if(!id.success||!page.success){res.sendStatus(404);return;}
+ const owner=req.auth!.userId;
+ const found=await pool.query('SELECT id FROM status_updates WHERE id=$1 AND user_id=$2 AND expires_at>NOW()',[id.data,owner]);
+ if(!found.rowCount){res.sendStatus(404);return;}
+ const count=await pool.query('SELECT COUNT(*)::int AS total FROM status_viewers WHERE status_id=$1 AND viewer_user_id<>$2',[id.data,owner]);
+ const list=await pool.query(`SELECT sv.viewer_user_id AS "userId",p.full_name AS name,${visibleProfilePhoto} AS "avatarUrl",sv.viewed_at AS "viewedAt"
+ FROM status_viewers sv JOIN user_profiles p ON p.user_id=sv.viewer_user_id
+ LEFT JOIN user_privacy_settings privacy ON privacy.user_id=p.user_id
+ WHERE sv.status_id=$2 AND sv.viewer_user_id<>$1 ORDER BY sv.viewed_at DESC,sv.viewer_user_id LIMIT 50 OFFSET $3`,[owner,id.data,page.data*50]);
+ const total=count.rows[0]?.total??0;res.json({viewers:list.rows,total,page:page.data,hasMore:(page.data+1)*50<total});
+});

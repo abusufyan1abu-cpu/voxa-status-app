@@ -65,6 +65,9 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const app = express();
   app.use(express.json());
   app.use('/auth',authRouter);
+  const {createSupportRouter}=await import('../src/routes/supportRoutes.js');
+  const supportDeliveries:Array<{id:string;verifiedEmail:string;message:string}>=[];let releaseSupport:(()=>void)|null=null;
+  app.use(createSupportRouter(async message=>{supportDeliveries.push(message);await new Promise<void>(resolve=>{releaseSupport=resolve;});}));
   app.use(settingsRouter,statusRouter,messagingRouter);
   const server = app.listen(0,'127.0.0.1');
   const io = createSocketServer(server);
@@ -124,6 +127,17 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   await applySchema(pool, schemaFile);
   const originalProfile=await call('/profile/me',undefined,a.accessToken);
   assert.equal(originalProfile.fullName,a.user.fullName);
+  assert.ok(Number.isFinite(Date.parse(originalProfile.createdAt)));assert.equal(originalProfile.twoStepEnabled,false);assert.equal(originalProfile.clientFeatures.statusViewerList,1);
+  const supportBody={requestId:randomUUID(),topic:'Bug Report',message:'Fixture support message'};
+  const one=call('/support/requests',supportBody,a.accessToken);
+  for(let attempt=0;attempt<100&&!releaseSupport;attempt++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(releaseSupport);const two=call('/support/requests',supportBody,a.accessToken);await new Promise(resolve=>setTimeout(resolve,20));assert.equal(supportDeliveries.length,1,'Concurrent retries deliver only once');
+  (releaseSupport as ()=>void)();await Promise.all([one,two]);assert.equal(supportDeliveries[0].verifiedEmail,a.user.email);
+  await call('/support/requests',{...supportBody,message:'Edited body with old ID'},a.accessToken,409);
+  await call('/support/requests',{...supportBody,message:''},a.accessToken,400);
+  await call('/support/requests',{...supportBody,to:'attacker@example.test'},a.accessToken,400);
+  await call('/support/requests',supportBody,undefined,401);
+  assert.equal(supportDeliveries.length,1,'Invalid and duplicate submissions cannot send extra mail');
   assert.deepEqual(originalProfile.links,[]);
   const profileLinks=[{title:'My channel',url:'https://example.com/channel'}];
   assert.equal((await call('/profile/me',{links:profileLinks},a.accessToken,200,'PATCH')).linksSaved,true);

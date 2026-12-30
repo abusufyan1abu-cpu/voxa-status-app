@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import express from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { config } from '../config/env.js';
+import { config,isEmailConfigured } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { profilePhoto, visibleProfilePhoto } from '../services/profilePhoto.js';
@@ -212,7 +212,7 @@ messagingRouter.get('/keys/bundle/:userId', async (req: AuthenticatedRequest, re
 messagingRouter.get('/profile/me', async (req: AuthenticatedRequest, res) => {
   const result = await pool.query(
     `SELECT u.id, u.phone_e164 AS "phoneE164", u.email, u.email_verified AS "emailVerified",
-            u.username, p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl", p.links,
+            u.username, u.created_at AS "createdAt",u.two_step_enabled AS "twoStepEnabled", p.full_name AS "fullName", p.bio, p.avatar_url AS "avatarUrl", p.links,
             p.online_status AS "onlineStatus", p.last_seen_at AS "lastSeenAt",
             p.privacy_last_seen AS "privacyLastSeen", p.privacy_avatar AS "privacyAvatar",
             p.privacy_status AS "privacyStatus"
@@ -221,7 +221,7 @@ messagingRouter.get('/profile/me', async (req: AuthenticatedRequest, res) => {
      WHERE u.id = $1`,
     [req.auth!.userId]
   );
-  res.json(result.rows[0]);
+  res.json({...result.rows[0],clientFeatures:{statusViewerList:1,accountMetadata:1,supportMessages:isEmailConfigured()?1:0}});
 });
 
 messagingRouter.patch('/profile/me', async (req: AuthenticatedRequest, res) => {

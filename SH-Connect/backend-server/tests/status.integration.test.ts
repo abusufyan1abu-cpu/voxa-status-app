@@ -40,6 +40,7 @@ test('status text, photo and video enforce the publication audience and media ac
   const { statusRouter } = await import('../src/routes/statusRoutes.js');
   const { issueAccessToken } = await import('../src/middleware/auth.js');
   const { pool } = await import('../src/db/pool.js');
+  pool.options.max=1; // PGlite socket accepts one database connection.
   const app = express();
   app.use(express.json());
   app.use('/api/v1',statusRouter);
@@ -104,6 +105,24 @@ test('status text, photo and video enforce the publication audience and media ac
   assert.equal(servedClip.status,206);
   assert.deepEqual(Buffer.from(await servedClip.arrayBuffer()),video.subarray(0,16));
 
+
+  assert.equal((await request(undefined,`/${selectedStatus}/viewers`)).status,401);
+  assert.equal((await request(selected,`/${selectedStatus}/viewers`)).status,404,'A recipient cannot list another author’s viewers');
+  assert.equal((await request(other,`/${selectedStatus}/view`,{method:'POST'})).status,404,'Outside audience cannot record a view');
+  assert.deepEqual(await (await request(owner,`/${selectedStatus}/view`,{method:'POST'})).json(),{recorded:false},'Own opens do not inflate views');
+  for(let repeat=0;repeat<2;repeat++)assert.deepEqual(await (await request(selected,`/${selectedStatus}/view`,{method:'POST'})).json(),{recorded:true},'Reopening is idempotent and still acknowledged');
+  const viewers=await (await request(owner,`/${selectedStatus}/viewers`)).json();
+  assert.equal(viewers.total,1);assert.equal(viewers.viewers.length,1);assert.equal(viewers.viewers[0].userId,selected);assert.equal(viewers.hasMore,false);assert.ok(Number.isFinite(Date.parse(viewers.viewers[0].viewedAt)));
+  assert.equal('email' in viewers.viewers[0],false);assert.equal('phoneE164' in viewers.viewers[0],false);
+  const ownerFeed=await (await request(owner)).json();assert.equal(ownerFeed.statuses.find((x:{id:string})=>x.id===selectedStatus).viewCount,1);
+  await pg.query(`INSERT INTO user_privacy_settings(user_id,profile_photo_scope) VALUES($1,'nobody') ON CONFLICT(user_id) DO UPDATE SET profile_photo_scope='nobody'`,[selected]);
+  await pg.query(`UPDATE user_profiles SET avatar_url='private-fixture-photo' WHERE user_id=$1`,[selected]);
+  const privatePhoto=await (await request(owner,`/${selectedStatus}/viewers`)).json();assert.equal(privatePhoto.viewers[0].avatarUrl,null);
+  await pg.query(`INSERT INTO blocked_users(blocker_user_id,blocked_user_id) VALUES($1,$2)`,[owner,selected]);
+  assert.equal((await request(selected,`/${selectedStatus}/view`,{method:'POST'})).status,404);
+  await pg.query('DELETE FROM blocked_users WHERE blocker_user_id=$1 AND blocked_user_id=$2',[owner,selected]);
+  await pg.query(`UPDATE status_updates SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1`,[selectedStatus]);
+  assert.equal((await request(owner,`/${selectedStatus}/viewers`)).status,404);assert.equal((await request(selected,`/${selectedStatus}/view`,{method:'POST'})).status,404);
   await pg.query('UPDATE status_updates SET expires_at=NOW()-interval \'1 second\' WHERE id=$1',[photo]);
   assert.equal((await request(selected,`/${photo}/media`)).status,404);
 });
