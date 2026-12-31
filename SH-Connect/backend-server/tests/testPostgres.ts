@@ -17,5 +17,5 @@ export async function testPostgres(){
  const name='zequ_test_'+randomUUID().replace(/-/g,'');await admin.query('CREATE DATABASE "'+name+'"');
  const url=new URL(`postgresql://${state.user}@${state.host}:${state.port}/${name}`);if(ci)url.password=process.env.ZEQU_TEST_DATABASE_PASSWORD??'';const connectionString=url.toString();
  const target=new pg.Pool({connectionString,max:2,connectionTimeoutMillis:5000});
- return {connectionString,db:{query:(sql:string,args?:unknown[])=>target.query(sql,args),exec:(sql:string)=>target.query(sql),close:async()=>{await target.end();await admin.query('DROP DATABASE "'+name+'" WITH(FORCE)');await admin.end();}},socket:{stop:async()=>{}}};
+ return {connectionString,db:{query:(sql:string,args?:unknown[])=>target.query(sql,args),exec:(sql:string)=>target.query(sql),close:async()=>{await target.end();await admin.query('DROP DATABASE "'+name+'"');await admin.end();}},socket:{stop:async()=>{}}};
 }
