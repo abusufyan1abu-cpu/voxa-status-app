@@ -68,7 +68,7 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const io = createSocketServer(server);
   app.set('io',io);
   await once(server,'listening');
-  t.after(async () => {await io.close(); await pool.end(); await socket.stop(); await pg.close();});
+  t.after(async () => {await new Promise<void>(resolve=>io.close(()=>resolve())); await pool.end(); await socket.stop(); await pg.close();});
   const base = 'http://127.0.0.1:'+(server.address() as AddressInfo).port;
   async function call(path:string, value?:unknown, token?:string, expected=200, method='POST') {
     const headers = new Headers({'Content-Type':'application/json'});
