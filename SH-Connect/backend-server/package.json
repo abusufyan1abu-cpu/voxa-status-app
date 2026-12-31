@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:auth": "tsx --test tests/email.integration.test.ts",
     "test:status": "tsx --test tests/status.integration.test.ts",
-    "test:security": "tsx --test tests/traffic.test.ts",
+    "test:security": "tsx --test tests/phase2-traffic.test.ts tests/revocation-failures.test.ts tests/revocation-process.test.ts tests/security-readiness.test.ts",
     "test:media": "tsx --test tests/media-copy.test.ts tests/media-large.integration.test.ts tests/media-policy.test.ts"
   },
   "dependencies": {
@@ -46,5 +46,20 @@
     "@types/pg-copy-streams": "1.2.5",
     "tsx": "^4.21.0",
     "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "bullmq": {
+      "semver": "7.8.6"
+    },
+    "gaxios": {
+      "uuid": "11.1.1"
+    },
+    "google-gax": {
+      "uuid": "11.1.1"
+    },
+    "teeny-request": {
+      "uuid": "11.1.1"
+    },
+    "ws@>=8 <9": "8.23.4"
   }
 }

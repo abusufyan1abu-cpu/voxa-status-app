@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import {
   AuthenticatedRequest,
+  disconnectAccountSockets,
   issueAccessToken,
   issueRefreshToken,
   requireAuth,
@@ -234,7 +235,7 @@ authRouter.post('/register', async (req, res) => {
 });
 
 authRouter.post('/refresh', async (req, res) => {
-  const schema = z.object({ refreshToken: z.string().min(32), deviceId: z.string().uuid() });
+  const schema = z.object({ refreshToken: z.string().min(32).max(256), deviceId: z.string().uuid() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ code: 'INVALID_REFRESH', message: 'Invalid refresh payload.' });
@@ -242,24 +243,29 @@ authRouter.post('/refresh', async (req, res) => {
   }
 
   const tokenHash = sha256(parsed.data.refreshToken);
-  const sess = await pool.query<{ id: string; user_id: string; expires_at: Date; revoked_at: Date | null }>(
-    `SELECT id, user_id, expires_at, revoked_at FROM auth_sessions
-     WHERE refresh_token_sha256 = $1 AND device_id = $2`,
-    [tokenHash, parsed.data.deviceId]
+  const nextRefresh = issueRefreshToken();
+  const rotated = await pool.query<{ user_id: string }>(
+    `WITH rotated AS (
+       UPDATE auth_sessions s
+       SET refresh_token_sha256 = $3, expires_at = NOW() + INTERVAL '30 days'
+       FROM users u, devices d
+       WHERE s.refresh_token_sha256 = $1 AND s.device_id = $2
+         AND s.revoked_at IS NULL AND s.expires_at > NOW()
+         AND u.id = s.user_id AND u.account_status = 'active'
+         AND d.id = s.device_id AND d.user_id = s.user_id AND d.revoked_at IS NULL
+       RETURNING s.user_id, s.device_id
+     )
+     UPDATE devices d SET last_active_at = NOW()
+     FROM rotated WHERE d.id = rotated.device_id
+     RETURNING rotated.user_id`,
+    [tokenHash, parsed.data.deviceId, sha256(nextRefresh)]
   );
 
-  const row = sess.rows[0];
-  if (!row || row.revoked_at || new Date(row.expires_at) < new Date()) {
+  const row = rotated.rows[0];
+  if (!row) {
     res.status(401).json({ code: 'SESSION_EXPIRED', message: 'Refresh token invalid or revoked.' });
     return;
   }
-
-  const nextRefresh = issueRefreshToken();
-  await pool.query(
-    `UPDATE auth_sessions SET refresh_token_sha256 = $1, expires_at = NOW() + INTERVAL '30 days' WHERE id = $2`,
-    [sha256(nextRefresh), row.id]
-  );
-  await pool.query(`UPDATE devices SET last_active_at = NOW() WHERE id = $1`, [parsed.data.deviceId]);
 
   res.json({
     accessToken: issueAccessToken(row.user_id, parsed.data.deviceId),
@@ -319,6 +325,7 @@ authRouter.delete('/sessions/:deviceId', requireAuth, async (req: AuthenticatedR
     return;
   }
 
+  disconnectAccountSockets(req, req.auth!.userId, deviceId => deviceId === paramCheck.data);
   await pool.query(
     `DELETE FROM notification_tokens WHERE user_id = $1 AND device_id = $2`,
     [req.auth!.userId, paramCheck.data]
@@ -337,9 +344,15 @@ authRouter.delete('/sessions/:deviceId', requireAuth, async (req: AuthenticatedR
 });
 
 authRouter.post('/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const { userId, deviceId } = req.auth!;
   await pool.query(
-    `UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND device_id = $2`,
-    [req.auth!.userId, req.auth!.deviceId]
+    `WITH revoked AS (
+       UPDATE auth_sessions SET revoked_at = NOW()
+       WHERE user_id = $1 AND device_id = $2 AND revoked_at IS NULL
+     )
+     DELETE FROM notification_tokens WHERE user_id = $1 AND device_id = $2`,
+    [userId, deviceId]
   );
+  disconnectAccountSockets(req, userId, connectedDevice => connectedDevice === deviceId);
   res.json({ loggedOut: true });
 });

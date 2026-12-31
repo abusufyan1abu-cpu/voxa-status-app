@@ -1,3 +1,4 @@
+import {hasSessionRevocationSchema} from './services/securityReadiness.js';
 import {createSupportRouter} from './routes/supportRoutes.js';
 import 'express-async-errors';
 import http from 'http';
@@ -14,6 +15,8 @@ import { messagingRouter } from './routes/messagingRoutes.js';
 import { settingsRouter } from './routes/settingsRoutes.js';
 import { statusRouter } from './routes/statusRoutes.js';
 import { initFirebasePushOnly,isPushConfigured } from './services/pushService.js';
+import {startSharedRevocation} from './socket/sharedRevocation.js';
+import {configureAppCheckMonitoring} from './middleware/appCheckMonitor.js';
 import { createSocketServer } from './socket/socketServer.js';
 import {startRetention} from './services/retentionService.js';
 import {ingressGuard} from './middleware/trafficGuard.js';
@@ -24,6 +27,7 @@ import {MEDIA_TRANSFER_TIMEOUT_MS,MEDIA_VIDEO_MAX_BYTES,ENCRYPTED_MEDIA_MAX_BYTE
 
 const app = express();
 let mediaStoreReady=false;
+let sessionSchemaReady=false;
 app.set('trust proxy', process.env.RENDER==='true'?1:false);
 
 app.use(helmet());
@@ -40,6 +44,9 @@ app.use(
 );
 app.use(express.json({ limit: '2mb' }));
 
+const appCheckMonitoring=configureAppCheckMonitoring();
+if(appCheckMonitoring)app.use('/api/v1',appCheckMonitoring.middleware);
+
 const otpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 15,
@@ -51,14 +58,15 @@ const otpLimiter = rateLimit({
 let healthCheck:Promise<boolean>|null=null;
 let lastHealth={at:0,ok:false};
 app.get('/health', async (_req, res) => {
-  if(Date.now()-lastHealth.at>5000&&!healthCheck)healthCheck=checkDatabaseHealth().then(async ok=>{mediaStoreReady=false;if(ok){try{const permission=await pool.query<{allowed:boolean}>("SELECT has_database_privilege(current_user,current_database(),'TEMP') AS allowed");mediaStoreReady=permission.rows[0]?.allowed===true;}catch{}}lastHealth={at:Date.now(),ok};return ok;}).finally(()=>{healthCheck=null;});
+  if(Date.now()-lastHealth.at>5000&&!healthCheck)healthCheck=checkDatabaseHealth().then(async ok=>{mediaStoreReady=false;if(ok){try{const permission=await pool.query<{allowed:boolean}>("SELECT has_database_privilege(current_user,current_database(),'TEMP') AS allowed");mediaStoreReady=permission.rows[0]?.allowed===true;}catch{}}sessionSchemaReady=ok&&await hasSessionRevocationSchema(pool);lastHealth={at:Date.now(),ok};return ok;}).finally(()=>{healthCheck=null;});
   const dbOk=healthCheck?await healthCheck:lastHealth.ok;
-  res.status(dbOk&&mediaStoreReady ? 200 : 503).json({
+  res.status(dbOk&&mediaStoreReady&&sessionSchemaReady ? 200 : 503).json({
     service: 'voxa-backend',
-    status: dbOk&&mediaStoreReady ? 'ok' : 'degraded',
+    status: dbOk&&mediaStoreReady&&sessionSchemaReady ? 'ok' : 'degraded',
     authentication: 'email-only',
     clientFeatures: {statusViewerList:1,accountMetadata:1,supportMessages:isEmailConfigured()?1:0},
     mediaPolicy:{streamingReady:mediaStoreReady,videoMaxBytes:MEDIA_VIDEO_MAX_BYTES,encryptedMaxBytes:ENCRYPTED_MEDIA_MAX_BYTES},
+    sessionRevocationSchemaReady:sessionSchemaReady,
     revision:process.env.RENDER_GIT_COMMIT?.slice(0,12)??null,
     emailConfigured: isEmailConfigured(),
     pushConfigured: isPushConfigured(),
@@ -95,7 +103,9 @@ httpServer.headersTimeout=15000;
 httpServer.requestTimeout=MEDIA_TRANSFER_TIMEOUT_MS;
 httpServer.keepAliveTimeout=5000;
 httpServer.maxHeadersCount=100;
-const io = createSocketServer(httpServer);
+let sharedRevocation:ReturnType<typeof startSharedRevocation>|undefined;
+const sharedRevocationEnabled=process.env.SOCKET_SHARED_REVOCATION==='true';
+const io=createSocketServer(httpServer,()=>!sharedRevocationEnabled||sharedRevocation?.isReady()===true);
 app.set('io', io);
 
 if (process.env.VOXA_DATABASE_SCHEMA_FILE) {
@@ -110,7 +120,8 @@ if (process.env.VOXA_DATABASE_SCHEMA_FILE) {
 }
 
 initFirebasePushOnly();
-startRetention();
+if(sharedRevocationEnabled)sharedRevocation=startSharedRevocation(io);
+const stopRetention=startRetention();
 try{const permission=await pool.query<{allowed:boolean}>("SELECT has_database_privilege(current_user,current_database(),'TEMP') AS allowed");mediaStoreReady=permission.rows[0]?.allowed===true;}catch{}
 if(!mediaStoreReady)console.warn('Large media storage readiness check needs owner review.');
 
@@ -126,3 +137,14 @@ httpServer.listen(config.port, () => {
       .catch(() => console.warn('TURN credential provider check failed.'));
   }
 });
+
+let shuttingDown=false;
+async function shutdown(){
+ if(shuttingDown)return;shuttingDown=true;
+ const deadline=setTimeout(()=>process.exit(1),12000);deadline.unref();
+ stopRetention();appCheckMonitoring?.close();
+ try{await io.close();await sharedRevocation?.close();await pool.end();}
+ finally{clearTimeout(deadline);}
+}
+process.once('SIGTERM',()=>void shutdown().catch(()=>{process.exitCode=1;}));
+process.once('SIGINT',()=>void shutdown().catch(()=>{process.exitCode=1;}));

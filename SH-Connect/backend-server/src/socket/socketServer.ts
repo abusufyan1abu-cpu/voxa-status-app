@@ -4,23 +4,38 @@ import { Server as SocketIOServer } from 'socket.io';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { sendPushNotificationToUser } from '../services/pushService.js';
-import {saveCallSignal} from '../services/callState.js';
+import {directCallSignal,saveCallSignal} from '../services/callState.js';
 import {deleteOwnMessage} from '../services/messageDeletion.js';
 import {activeSocketSession} from '../middleware/auth.js';
 import {callOfferBudget,globalSocketBudget,globalSocketByteBudget,handshakeBudget,messageWork,receiptWork,socketByteBudget,socketClientAddress,socketEventBudget} from '../middleware/trafficGuard.js';
 
-export function createSocketServer(httpServer: HttpServer): SocketIOServer {
+export function createSocketServer(httpServer: HttpServer, sharedAuthorizationReady = () => true): SocketIOServer {
+  const allowedOrigins = new Set(config.allowedOrigins);
+  for (const url of [config.apiBaseUrl, process.env.RENDER_EXTERNAL_URL]) {
+    if (!url) continue;
+    const origin = URL.parse(url)?.origin;
+    if (origin && origin !== 'null') allowedOrigins.add(origin);
+  }
   const io = new SocketIOServer(httpServer, {
     maxHttpBufferSize:8*1024*1024,
     perMessageDeflate:false,
-    allowRequest:(request,callback)=>callback(null,handshakeBudget.take(socketClientAddress(request)).allowed),
+    allowRequest: (request, callback) => {
+      const origin = request.headers.origin;
+      // Android clients can omit Origin. Browser clients must be on the configured allowlist.
+      const allowedOrigin = origin === undefined || allowedOrigins.has(origin);
+      callback(null, sharedAuthorizationReady() && allowedOrigin && handshakeBudget.take(socketClientAddress(request)).allowed);
+    },
     cors: {
-      origin: config.allowedOrigins,
+      origin: [...allowedOrigins],
       credentials: true,
     },
   });
 
   io.use(async(socket, next) => {
+    if (!sharedAuthorizationReady()) {
+      next(new Error('Service temporarily unavailable'));
+      return;
+    }
     const token = socket.handshake.auth?.token as string | undefined;
     if (!token) {
       next(new Error('Unauthorized'));
@@ -29,7 +44,7 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     try {
       const decoded = jwt.verify(token, config.jwtAccessSecret) as { sub: string; did: string;exp:number };
       if(typeof decoded.sub!=='string'||typeof decoded.did!=='string'||typeof decoded.exp!=='number')throw new Error('Invalid account claims.');
-      if(!await activeSocketSession(decoded.sub,decoded.did))throw new Error('Session inactive.');
+      if(!await activeSocketSession(decoded.sub,decoded.did)||!sharedAuthorizationReady())throw new Error('Session inactive.');
       const address=socketClientAddress(socket.request);
       if(io.sockets.sockets.size>=200||(io.sockets.adapter.rooms.get('user:'+decoded.sub)?.size??0)>=12||[...io.sockets.sockets.values()].filter(peer=>peer.data.clientIp===address).length>=48){next(new Error('VOXA is busy. Please retry shortly.'));return;}
       socket.data.userId = decoded.sub;
@@ -46,9 +61,21 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     const userId = socket.data.userId as string;
     socket.join(`user:${userId}`);
     const expiry=setTimeout(()=>socket.conn.close(),Math.max(1,socket.data.expiresAt-Date.now()));
-    const sessionCheck=setInterval(()=>{void activeSocketSession(userId,socket.data.deviceId).then(active=>{if(!active)socket.conn.close();}).catch(()=>{});},60000);
+    const checkSession = () => activeSocketSession(userId, socket.data.deviceId)
+      .then(active => {
+        if (!active) socket.disconnect(true);
+        else if (!sharedAuthorizationReady()) socket.conn.close();
+      })
+      .catch(() => socket.conn.close());
+    // Check again after joining to cover a revocation committed during the handshake.
+    void checkSession();
+    const sessionCheck = setInterval(() => void checkSession(), 60000);
     socket.on('disconnect',()=>{clearTimeout(expiry);clearInterval(sessionCheck);});
     socket.use((packet,next)=>{
+      if (!sharedAuthorizationReady()) {
+        socket.conn.close();
+        return;
+      }
       const event=packet[0],payload=packet[1];
       if(['message:send','message:delete-everyone','message:delivered','message:read','call:signal'].includes(event)&&(!payload||typeof payload!=='object'||Array.isArray(payload))){
         const ack=packet.at(-1);if(typeof ack==='function')ack({ok:false,error:'Invalid event payload.'});return;
@@ -310,13 +337,15 @@ export function createSocketServer(httpServer: HttpServer): SocketIOServer {
     });
 
     socket.on('call:signal', async (
-      signal: { targetUserId?: string } & Record<string, unknown>,
+      input: unknown,
       ack?: (result: { ok: boolean; error?: string }) => void
     ) => {
-      if (!signal?.targetUserId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(signal.targetUserId)) {
-        ack?.({ ok: false, error: 'Invalid contact.' });
+      const parsed = directCallSignal.safeParse(input);
+      if (!parsed.success || parsed.data.targetUserId === userId) {
+        ack?.({ ok: false, error: 'Invalid call signal.' });
         return;
       }
+      const signal = parsed.data;
       try {
       // Enforce blocked user and contact-only call privacy on signaling
       const blocked = await pool.query(

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import {
   AuthenticatedRequest,
+  disconnectAccountSockets,
   issueAccessToken,
   issueRefreshToken,
   requireAuth,
@@ -117,7 +118,7 @@ settingsRouter.post('/devices/link-challenge', async (req, res) => {
 settingsRouter.post('/devices/link-poll', async (req, res) => {
   const schema = z.object({
     challengeId: z.string().uuid(),
-    challengeToken: z.string().min(20),
+    challengeToken: z.string().min(20).max(128),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -126,21 +127,45 @@ settingsRouter.post('/devices/link-poll', async (req, res) => {
   }
 
   const tokenHash = sha256(parsed.data.challengeToken);
+  const refreshToken = issueRefreshToken();
+  const session = await pool.query<{ user_id: string; device_id: string }>(
+    `WITH consumed AS (
+       UPDATE device_link_challenges c SET status = 'consumed'
+       FROM users u, devices d
+       WHERE c.id = $1 AND c.challenge_token_sha256 = $2
+         AND c.status = 'approved' AND c.expires_at > NOW()
+         AND u.id = c.approved_by_user_id AND u.account_status = 'active'
+         AND d.id = c.linked_device_id AND d.user_id = u.id AND d.revoked_at IS NULL
+       RETURNING c.approved_by_user_id, c.linked_device_id
+     )
+     INSERT INTO auth_sessions (user_id, device_id, refresh_token_sha256, expires_at)
+     SELECT approved_by_user_id, linked_device_id, $3, NOW() + INTERVAL '30 days' FROM consumed
+     RETURNING user_id, device_id`,
+    [parsed.data.challengeId, tokenHash, sha256(refreshToken)]
+  );
+  const linked = session.rows[0];
+  if (linked) {
+    res.json({
+      status: 'approved',
+      accessToken: issueAccessToken(linked.user_id, linked.device_id),
+      refreshToken,
+      userId: linked.user_id,
+      deviceId: linked.device_id,
+    });
+    return;
+  }
+
   const rowRes = await pool.query<{
-    id: string;
     status: string;
-    expires_at: Date;
-    approved_by_user_id: string | null;
-    linked_device_id: string | null;
   }>(
-    `SELECT id, status, expires_at, approved_by_user_id, linked_device_id
+    `SELECT status
      FROM device_link_challenges
-     WHERE id = $1 AND challenge_token_sha256 = $2`,
+     WHERE id = $1 AND challenge_token_sha256 = $2 AND expires_at > NOW()`,
     [parsed.data.challengeId, tokenHash]
   );
 
   const row = rowRes.rows[0];
-  if (!row || new Date(row.expires_at) < new Date()) {
+  if (!row) {
     res.status(410).json({ status: 'expired', message: 'QR challenge expired or invalid.' });
     return;
   }
@@ -155,27 +180,9 @@ settingsRouter.post('/devices/link-poll', async (req, res) => {
     return;
   }
 
-  if (row.status === 'approved' && row.approved_by_user_id && row.linked_device_id) {
-    // Atomically mark consumed so token cannot be replayed
-    await pool.query(
-      `UPDATE device_link_challenges SET status = 'consumed' WHERE id = $1 AND status = 'approved'`,
-      [row.id]
-    );
-    const accessToken = issueAccessToken(row.approved_by_user_id, row.linked_device_id);
-    const refreshToken = issueRefreshToken();
-    await pool.query(
-      `INSERT INTO auth_sessions (user_id, device_id, refresh_token_sha256, expires_at)
-       VALUES ($1, $2, $3, NOW() + INTERVAL '30 days')`,
-      [row.approved_by_user_id, row.linked_device_id, sha256(refreshToken)]
-    );
-
-    res.json({
-      status: 'approved',
-      accessToken,
-      refreshToken,
-      userId: row.approved_by_user_id,
-      deviceId: row.linked_device_id,
-    });
+  if (row.status === 'approved') {
+    // Approval can arrive between this poll's update and status lookup.
+    res.json({ status: 'pending' });
     return;
   }
 
@@ -441,6 +448,7 @@ settingsRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
   }
 
   await pool.query(`DELETE FROM users WHERE id = $1`, [req.auth!.userId]);
+  disconnectAccountSockets(req, req.auth!.userId, () => true);
   res.json({ deleted: true });
 });
 
@@ -450,7 +458,7 @@ settingsRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
 settingsRouter.post('/devices/link-approve', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     challengeId: z.string().uuid(),
-    challengeToken: z.string().min(20),
+    challengeToken: z.string().min(20).max(128),
     biometricVerifiedAtClient: z.literal(true),
   });
   const parsed = schema.safeParse(req.body);
@@ -510,9 +518,9 @@ settingsRouter.post('/devices/link-approve', async (req: AuthenticatedRequest, r
       deviceName: ch.target_device_name,
       deviceType: ch.target_device_type,
     });
-  } catch (err) {
+  } catch {
     await client.query('ROLLBACK');
-    res.status(500).json({ message: (err as Error).message });
+    res.status(500).json({ message: 'Could not approve this device. Please retry.' });
   } finally {
     client.release();
   }
@@ -524,6 +532,7 @@ settingsRouter.delete('/devices/linked-all', async (req: AuthenticatedRequest, r
      WHERE user_id = $1 AND device_id <> $2 AND revoked_at IS NULL`,
     [req.auth!.userId, req.auth!.deviceId]
   );
+  disconnectAccountSockets(req, req.auth!.userId, deviceId => deviceId !== req.auth!.deviceId);
   await pool.query(
     `UPDATE devices SET revoked_at = NOW()
      WHERE user_id = $1 AND id <> $2 AND is_primary = FALSE`,
@@ -732,9 +741,9 @@ settingsRouter.put('/privacy/exceptions/:ruleType', async (req: AuthenticatedReq
     }
     await client.query('COMMIT');
     res.json({ updated: true, count: bodyParsed.data.targetUserIds.length });
-  } catch (err) {
+  } catch {
     await client.query('ROLLBACK');
-    res.status(500).json({ message: (err as Error).message });
+    res.status(500).json({ message: 'Could not update privacy exceptions. Please retry.' });
   } finally {
     client.release();
   }

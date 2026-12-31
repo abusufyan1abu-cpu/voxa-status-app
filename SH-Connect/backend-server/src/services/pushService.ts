@@ -71,6 +71,7 @@ async function deliverPush(
   const tokensRes = await pool.query<{ fcm_token: string }>(
     `SELECT DISTINCT n.fcm_token FROM notification_tokens n
       JOIN auth_sessions s ON s.device_id=n.device_id AND s.user_id=n.user_id
+      JOIN users u ON u.id=n.user_id AND u.account_status='active'
       WHERE n.user_id=$1 AND s.revoked_at IS NULL AND s.expires_at>NOW()`,
     [userId]
   );

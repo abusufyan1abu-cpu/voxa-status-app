@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import type { Server as SocketServer } from 'socket.io';
 import { config } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import {authenticatedTraffic} from './trafficGuard.js';
@@ -62,6 +63,20 @@ export async function activeSocketSession(userId:string,deviceId:string){
   const result=await pool.query(`SELECT 1 FROM users u JOIN auth_sessions s ON s.user_id=u.id
     WHERE u.id=$1 AND u.account_status='active' AND s.device_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW()`,[userId,deviceId]);
   return Boolean(result.rowCount);
+}
+
+export function disconnectAccountSockets(req: Request, userId: string, shouldDisconnect: (deviceId: string) => boolean): void {
+  const io = req.app.get('io') as SocketServer | undefined;
+  if (io) disconnectUserSockets(io, userId, shouldDisconnect);
+}
+
+export function disconnectUserSockets(io: SocketServer, userId: string, shouldDisconnect: (deviceId: string) => boolean): void {
+  const room = io.sockets.adapter.rooms.get(`user:${userId}`);
+  if (!room) return;
+  for (const socketId of [...room]) {
+    const socket = io.sockets.sockets.get(socketId);
+    if (socket && shouldDisconnect(socket.data.deviceId)) socket.disconnect(true);
+  }
 }
 
 export function requireOwnerAdmin(req: Request, res: Response, next: NextFunction): void {
