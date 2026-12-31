@@ -1,4 +1,5 @@
 import {hasSessionRevocationSchema} from './services/securityReadiness.js';
+import {STATUS_PHOTO_MAX_BYTES,STATUS_VIDEO_MAX_BYTES,STATUS_VIDEO_MAX_DURATION_MS} from './services/statusMediaPolicy.js';
 import {createSupportRouter} from './routes/supportRoutes.js';
 import 'express-async-errors';
 import http from 'http';
@@ -67,6 +68,7 @@ app.get('/health', async (_req, res) => {
     clientFeatures: {statusViewerList:1,accountMetadata:1,supportMessages:isEmailConfigured()?1:0},
     mediaPolicy:{streamingReady:mediaStoreReady,videoMaxBytes:MEDIA_VIDEO_MAX_BYTES,encryptedMaxBytes:ENCRYPTED_MEDIA_MAX_BYTES},
     sessionRevocationSchemaReady:sessionSchemaReady,
+    statusMediaPolicy:{photoMaxBytes:STATUS_PHOTO_MAX_BYTES,videoMaxBytes:STATUS_VIDEO_MAX_BYTES,videoMaxDurationMs:STATUS_VIDEO_MAX_DURATION_MS},
     revision:process.env.RENDER_GIT_COMMIT?.slice(0,12)??null,
     emailConfigured: isEmailConfigured(),
     pushConfigured: isPushConfigured(),

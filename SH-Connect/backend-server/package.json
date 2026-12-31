@@ -9,7 +9,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test:auth": "tsx --test tests/email.integration.test.ts",
-    "test:status": "tsx --test tests/status.integration.test.ts",
+    "test:status": "tsx --test tests/status.integration.test.ts tests/status-media-policy.test.ts",
     "test:security": "tsx --test tests/phase2-traffic.test.ts tests/revocation-failures.test.ts tests/revocation-process.test.ts tests/security-readiness.test.ts",
     "test:media": "tsx --test tests/media-copy.test.ts tests/media-large.integration.test.ts tests/media-policy.test.ts"
   },
@@ -27,6 +27,7 @@
     "jsonwebtoken": "^9.0.2",
     "libphonenumber-js": "^1.11.17",
     "multer": "^2.5.0",
+    "music-metadata": "13.11.0",
     "nodemailer": "^10.6.10",
     "pg": "^8.13.1",
     "pg-copy-streams": "7.0.0",

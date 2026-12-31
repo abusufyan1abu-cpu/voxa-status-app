@@ -30,15 +30,16 @@ const storage:multer.StorageEngine={
 };
 
 /** One private, bounded disk file; file bytes are never accumulated in a JS Buffer. */
-export function mediaUploadParser(encrypted:boolean):RequestHandler{
+export function mediaUploadParser(encrypted:boolean,photoMaxBytes=MEDIA_PHOTO_MAX_BYTES):RequestHandler{
   const max=encrypted?ENCRYPTED_MEDIA_MAX_BYTES:MEDIA_VIDEO_MAX_BYTES;
+  const sizeMessage=`Maximum video size is 100 MB; maximum photo size is ${photoMaxBytes/1_000_000} MB.`;
   const parse=multer({storage,limits:{fileSize:max+1,files:1,fields:encrypted?1:4,parts:encrypted?2:5,fieldSize:4096}}).single('file');
   return(req,res,next)=>{void(async()=>{
     if(!req.is('multipart/form-data')){next();return;}
     // Retain an independent hard disk budget while an aborted handler is unwinding.
     if(active.size+preparing>=2){res.status(503).json({message:'Media storage is busy. Retry shortly.'});return;}
     const length=Number(req.headers['content-length']);
-    if(Number.isFinite(length)&&length>max+32*1024){res.status(413).json({message:'Maximum video size is 100 MB; maximum photo size is 10 MB.'});return;}
+    if(Number.isFinite(length)&&length>max+32*1024){res.status(413).json({message:sizeMessage});return;}
     preparing++;let directory:string;try{directory=await mkdtemp(join(tmpdir(),'zequ-media-'));}finally{preparing--;}
     if(req.aborted||res.destroyed){await rm(directory,{recursive:true,force:true});return;}
     const controller=new AbortController();
@@ -50,7 +51,7 @@ export function mediaUploadParser(encrypted:boolean):RequestHandler{
     parse(req,res,error=>{void(async()=>{
       stage.parsing=false;req.removeListener('aborted',abort);
       const oversized=req.file&&req.file.size>max;
-      if(error||oversized||controller.signal.aborted){await cleanupUploadedFile(req);if(res.destroyed)return;const tooLarge=oversized||error instanceof multer.MulterError&&error.code==='LIMIT_FILE_SIZE';res.status(tooLarge?413:400).json({message:tooLarge?'Maximum video size is 100 MB; maximum photo size is 10 MB.':'Choose one supported file and try again.'});return;}
+      if(error||oversized||controller.signal.aborted){await cleanupUploadedFile(req);if(res.destroyed)return;const tooLarge=oversized||error instanceof multer.MulterError&&error.code==='LIMIT_FILE_SIZE';res.status(tooLarge?413:400).json({message:tooLarge?sizeMessage:'Choose one supported file and try again.'});return;}
       if(stage.cleanOnComplete){await cleanupUploadedFile(req);return;}
       next();
     })().catch(next);});

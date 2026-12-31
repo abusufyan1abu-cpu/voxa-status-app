@@ -6,7 +6,8 @@ import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { visibleProfilePhoto } from '../services/profilePhoto.js';
 import {uploadGuard,admitLargeMediaDownload} from '../middleware/trafficGuard.js';
 import {assertMediaCapacity} from '../services/mediaCapacity.js';
-import {mediaUploadParser,cleanupUploadedFile,uploadedFileSignal,MEDIA_PHOTO_MAX_BYTES} from '../services/mediaUploadPolicy.js';
+import {mediaUploadParser,cleanupUploadedFile,uploadedFileSignal} from '../services/mediaUploadPolicy.js';
+import {checkStatusMediaSize,inspectStatusVideo,StatusMediaError,STATUS_PHOTO_MAX_BYTES} from '../services/statusMediaPolicy.js';
 import {fileSignature,stageMediaBytes,streamMediaBytes} from '../services/mediaByteStream.js';
 
 export const statusRouter = express.Router();
@@ -113,7 +114,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
   res.json({ statuses: rows.rows });
 });
 
-statusRouter.post('/status',uploadGuard,mediaUploadParser(false), async (req: AuthenticatedRequest, res) => {
+statusRouter.post('/status',uploadGuard,mediaUploadParser(false,STATUS_PHOTO_MAX_BYTES), async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     mediaType: z.enum(['text', 'image', 'video']),
     textContent: z.string().trim().max(700).optional(),
@@ -132,7 +133,10 @@ statusRouter.post('/status',uploadGuard,mediaUploadParser(false), async (req: Au
       !mime?.startsWith(d.mediaType === 'image' ? 'image/' : 'video/')) {
     res.status(400).json({ message: 'Choose a JPEG, PNG, WebP or MP4, or enter a text status.' }); return;
   }
-  if(d.mediaType==='image'&&file&&file.size>MEDIA_PHOTO_MAX_BYTES){res.status(413).json({message:'Maximum photo size is 10 MB.'});return;}
+  if(file&&d.mediaType!=='text'){
+    try{checkStatusMediaSize(d.mediaType,file.size);if(d.mediaType==='video')await inspectStatusVideo(file.path,uploadedFileSignal(req));}
+    catch(error){await cleanupUploadedFile(req);if(!res.destroyed)res.status(error instanceof StatusMediaError?error.status:400).json({message:error instanceof StatusMediaError?error.message:'Could not verify Status video.'});return;}
+  }
   const userId = req.auth!.userId;
   const client = await pool.connect();
   try {

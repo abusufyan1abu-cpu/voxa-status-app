@@ -84,6 +84,15 @@ test('status text, photo and video enforce the publication audience and media ac
   }
   const photo=await upload('image',png,expected('only_with',[selected]));
   const selectedClip=await upload('video',video,expected('only_with',[selected]));
+  // Regression: a Status photo over the old 10 MB cap is accepted without changing chat-photo policy.
+  const largerPhoto=new Uint8Array(11_000_000);largerPhoto.set(png);
+  const largePhotoId=await upload('image',largerPhoto,expected('only_with',[selected]));
+  assert.equal((await request(owner,'/'+largePhotoId,{method:'DELETE'})).status,200);
+  // Caller-supplied duration cannot override the actual MP4 container/track duration.
+  const long=Buffer.from(video),movie=long.indexOf(Buffer.from('mvhd'));assert.ok(movie>=0);
+  assert.equal(long[movie+4],0);long.writeUInt32BE(31*long.readUInt32BE(movie+16),movie+20);
+  const rejectedForm=new FormData();rejectedForm.append('mediaType','video');rejectedForm.append('expectedAudience',expected('only_with',[selected]));rejectedForm.append('durationMs','1000');rejectedForm.append('file',new Blob([long]),'too-long.mp4');
+  const rejected=await request(owner,'',{method:'POST',body:rejectedForm});assert.equal(rejected.status,400);assert.match((await rejected.json()).message,/30 seconds/);
   assert.equal((await request(owner,'/audience',json('PUT',{scope:'except',ids:[selected]}))).status,200);
   const clip=await upload('video',video,expected('except',[selected]));
 
