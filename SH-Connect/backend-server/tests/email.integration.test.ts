@@ -7,12 +7,10 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import express from 'express';
-import { PGlite } from '@electric-sql/pglite';
-import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import {testPostgres} from './testPostgres.js';
 
 test('email sign-up, sign-in, discovery, explicit contacts, chat and status privacy', async t => {
-  const pg = await PGlite.create({extensions:{pgcrypto}});
+  const native=await testPostgres(),pg=native.db,socket=native.socket;
   const schemaFile = new URL('../../database/schema.sql', import.meta.url);
   const schema = await readFile(schemaFile, 'utf8');
   const oldEmailTable = schema.match(/CREATE TABLE IF NOT EXISTS email_verifications \([\s\S]*?\n\);/);
@@ -25,9 +23,7 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
     [preservedSession, 'preserved@example.test', 'x'.repeat(64)]
   );
 
-  const socket = new PGLiteSocketServer({db:pg,host:'127.0.0.1',port:0});
-  await socket.start();
-  process.env.DATABASE_URL = `postgresql://postgres:postgres@${socket.getServerConn()}/postgres`;
+  process.env.DATABASE_URL = native.connectionString;
   process.env.JWT_ACCESS_SECRET = randomUUID()+randomUUID();
   process.env.NODE_ENV='test';
   process.env.MAILJET_API_KEY='test-key';
@@ -50,8 +46,7 @@ test('email sign-up, sign-in, discovery, explicit contacts, chat and status priv
   const {statusRouter} = await import('../src/routes/statusRoutes.js');
   const {sha256} = await import('../src/middleware/auth.js');
   const {pool} = await import('../src/db/pool.js');
-  // The in-memory Postgres adapter accepts one connection by default.
-  pool.options.max = 1;
+  pool.options.max = 2;
   const {applySchema} = await import('../src/db/applySchema.js');
   const {createSocketServer} = await import('../src/socket/socketServer.js');
   // Deployment relocates the schema and migrations away from the source tree.

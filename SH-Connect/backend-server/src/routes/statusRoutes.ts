@@ -1,12 +1,13 @@
 import express from 'express';
-import multer from 'multer';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { visibleProfilePhoto } from '../services/profilePhoto.js';
-import {uploadGuard} from '../middleware/trafficGuard.js';
+import {uploadGuard,admitLargeMediaDownload} from '../middleware/trafficGuard.js';
 import {assertMediaCapacity} from '../services/mediaCapacity.js';
+import {mediaUploadParser,cleanupUploadedFile,uploadedFileSignal,MEDIA_PHOTO_MAX_BYTES} from '../services/mediaUploadPolicy.js';
+import {fileSignature,stageMediaBytes,streamMediaBytes} from '../services/mediaByteStream.js';
 
 export const statusRouter = express.Router();
 statusRouter.use('/status', requireAuth);
@@ -23,9 +24,6 @@ export const statusVisible = `s.expires_at > NOW()
        SELECT 1 FROM privacy_contact_exceptions ex WHERE ex.user_id = s.user_id AND ex.rule_type = 'status' AND ex.mode = 'exclude' AND ex.target_user_id = $1)))
    OR (ups.status_scope = 'only_with' AND EXISTS (
        SELECT 1 FROM privacy_contact_exceptions inc WHERE inc.user_id = s.user_id AND inc.rule_type = 'status' AND inc.mode = 'include' AND inc.target_user_id = $1)))))`;
-// Current Android clients send mediaType, textContent, expectedAudience and
-// clientRequestId alongside one file. Bound all five multipart parts explicitly.
-const statusUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4, parts: 5, fieldSize: 4096 } });
 const statusAudienceSchema = z.object({ scope: z.enum(['contacts', 'except', 'only_with']), ids: z.array(z.string().uuid()).max(100) });
 
 async function readStatusAudience(client: PoolClient, userId: string) {
@@ -115,12 +113,7 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
   res.json({ statuses: rows.rows });
 });
 
-statusRouter.post('/status',uploadGuard, (req, res, next) => {
-  statusUpload.single('file')(req, res, (error) => {
-    if (error) { res.status(400).json({ message: 'Choose a supported file up to 20 MB.' }); return; }
-    next();
-  });
-}, async (req: AuthenticatedRequest, res) => {
+statusRouter.post('/status',uploadGuard,mediaUploadParser(false), async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     mediaType: z.enum(['text', 'image', 'video']),
     textContent: z.string().trim().max(700).optional(),
@@ -133,17 +126,18 @@ statusRouter.post('/status',uploadGuard, (req, res, next) => {
     return;
   }
   const d = parsed.data;
-  const bytes = req.file?.buffer;
-  const mime = bytes && statusMime(bytes);
-  if (d.mediaType === 'text' ? (!d.textContent || bytes) :
+  const file = req.file;
+  const mime = file?.path ? statusMime(await fileSignature(file.path)) : null;
+  if (d.mediaType === 'text' ? (!d.textContent || file) :
       !mime?.startsWith(d.mediaType === 'image' ? 'image/' : 'video/')) {
     res.status(400).json({ message: 'Choose a JPEG, PNG, WebP or MP4, or enter a text status.' }); return;
   }
+  if(d.mediaType==='image'&&file&&file.size>MEDIA_PHOTO_MAX_BYTES){res.status(413).json({message:'Maximum photo size is 10 MB.'});return;}
   const userId = req.auth!.userId;
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-    if(bytes)await assertMediaCapacity(client,userId,bytes.length);
+    if(file)await assertMediaCapacity(client,userId,file.size);
     const audience = await readStatusAudience(client, userId);
     const fingerprint = JSON.stringify([audience.scope, audience.selectedIds]);
     if ((d.expectedAudience && d.expectedAudience !== fingerprint) || (d.mediaType !== 'text' && !d.expectedAudience) ||
@@ -151,38 +145,42 @@ statusRouter.post('/status',uploadGuard, (req, res, next) => {
       await client.query('ROLLBACK');
       res.status(409).json({ message: 'Confirm the current status audience before publishing.' }); return;
     }
-    const inserted = await client.query(
-      `INSERT INTO status_updates (user_id, media_type, text_content, background_color, audience_user_ids, status_media_bytes, status_media_mime)
-       VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7) RETURNING id`,
-      [userId, d.mediaType, d.textContent || null, d.backgroundColor || null, audience.recipientIds, bytes ?? null, mime ?? null]
-    );
+    if(file)await stageMediaBytes(client,file.path,file.size,uploadedFileSignal(req));
+    const inserted = file ? await client.query(
+      `INSERT INTO status_updates (user_id,media_type,text_content,background_color,audience_user_ids,status_media_bytes,status_media_mime)
+       SELECT $1,$2,$3,$4,$5::uuid[],bytes,$6 FROM pg_temp.zequ_upload_payload RETURNING id`,
+      [userId,d.mediaType,d.textContent||null,d.backgroundColor||null,audience.recipientIds,mime]) : await client.query(
+      `INSERT INTO status_updates (user_id,media_type,text_content,background_color,audience_user_ids) VALUES($1,$2,$3,$4,$5::uuid[]) RETURNING id`,
+      [userId,d.mediaType,d.textContent||null,d.backgroundColor||null,audience.recipientIds]);
     await client.query('COMMIT');
     res.status(201).json(inserted.rows[0]);
   } catch (error) {
     await client.query('ROLLBACK');
-    res.status(500).json({ message: 'Could not save your status.' });
-  } finally { client.release(); }
+    if(!res.destroyed)res.status(500).json({ message: 'Could not save your status.' });
+  } finally { client.release(); await cleanupUploadedFile(req); }
 });
 
 statusRouter.get('/status/:id/media', async (req: AuthenticatedRequest, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   if (!id.success) { res.sendStatus(404); return; }
-  const result = await pool.query<{ bytes: Buffer; mime: string }>(`SELECT s.status_media_bytes AS bytes, s.status_media_mime AS mime
+  const result = await pool.query<{ size:number; mime:string }>(`SELECT octet_length(s.status_media_bytes) AS size, s.status_media_mime AS mime
     FROM status_updates s LEFT JOIN user_privacy_settings ups ON ups.user_id = s.user_id
     WHERE s.id = $2 AND s.status_media_mime IS NOT NULL AND ${statusVisible}`, [req.auth!.userId, id.data]);
   const media = result.rows[0];
   if (!media) { res.sendStatus(404); return; }
+  if(!admitLargeMediaDownload(req,res,media.size))return;
   res.set('Cache-Control', 'private, no-store').type(media.mime);
-  const range = req.range(media.bytes.length);
+  const range = req.range(media.size);
+  let start=0,end=media.size-1;
   if (range === -1) {
-    res.set('Content-Range', `bytes */${media.bytes.length}`).sendStatus(416);
+    res.set('Content-Range', `bytes */${media.size}`).sendStatus(416);return;
   } else if (range && typeof range !== 'number' && range.type === 'bytes' && range.length === 1) {
-    const [{start,end}] = range;
-    res.set('Accept-Ranges', 'bytes').set('Content-Range', `bytes ${start}-${end}/${media.bytes.length}`)
-      .status(206).send(media.bytes.subarray(start,end+1));
+    ({start,end}=range[0]);
+    res.set('Accept-Ranges', 'bytes').set('Content-Range', `bytes ${start}-${end}/${media.size}`).status(206);
   } else {
-    res.set('Accept-Ranges', 'bytes').send(media.bytes);
+    res.set('Accept-Ranges', 'bytes');
   }
+  const client=await pool.connect();try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await streamMediaBytes(req,res,client,'status',id.data,media.size,start,end);await client.query('COMMIT');}catch{await client.query('ROLLBACK').catch(()=>{});if(res.headersSent)res.destroy();else if(!res.destroyed)res.status(503).json({message:'Status media is temporarily unavailable.'});}finally{client.release();}
 });
 
 statusRouter.delete('/status/:id', async (req: AuthenticatedRequest, res) => {

@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test:auth": "tsx --test tests/email.integration.test.ts",
     "test:status": "tsx --test tests/status.integration.test.ts",
-    "test:security": "tsx --test tests/traffic.test.ts"
+    "test:security": "tsx --test tests/traffic.test.ts",
+    "test:media": "tsx --test tests/media-copy.test.ts tests/media-large.integration.test.ts tests/media-policy.test.ts"
   },
   "dependencies": {
     "argon2": "^0.41.1",
@@ -28,6 +29,7 @@
     "multer": "^2.5.0",
     "nodemailer": "^10.6.10",
     "pg": "^8.13.1",
+    "pg-copy-streams": "7.0.0",
     "socket.io": "^4.8.1",
     "zod": "^4.6.7"
   },
@@ -41,6 +43,7 @@
     "@types/node": "^22.14.0",
     "@types/nodemailer": "^6.4.17",
     "@types/pg": "^8.11.10",
+    "@types/pg-copy-streams": "1.2.5",
     "tsx": "^4.21.0",
     "typescript": "^5.7.2"
   }

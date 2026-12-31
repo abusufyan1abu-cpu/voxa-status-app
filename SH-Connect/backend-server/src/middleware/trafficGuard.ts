@@ -57,12 +57,18 @@ export function authenticatedTraffic(req:AuthenticatedRequest,res:Response){
   if(!result.allowed){limitResponse(res,result.retryAfter);return false;}
   checked.add(req);return true;
 }
-const uploads=new WorkSlots(2,1),broadcasts=new WorkSlots(2,1),batchBudget=new TokenBucket(1024,8);
+const uploads=new WorkSlots(1,1),downloads=new WorkSlots(2,1),broadcasts=new WorkSlots(2,1),batchBudget=new TokenBucket(1024,8);
 export const uploadGuard:RequestHandler=(req:AuthenticatedRequest,res,next)=>{
   const release=uploads.enter(req.auth?.userId??req.ip??'unknown');
   if(!release){limitResponse(res,3,true);return;}
   res.once('finish',release);res.once('close',release);next();
 };
+export function admitLargeMediaDownload(req:AuthenticatedRequest,res:Response,size:number){
+  // Preserve existing concurrent photo/thumbnail preloads; reserve long transfers only.
+  if(size<=20*1024*1024)return true;
+  const release=downloads.enter(req.auth?.userId??req.ip??'unknown');if(!release){limitResponse(res,3,true);return false;}
+  res.once('finish',release);res.once('close',release);return true;
+}
 export const broadcastGuard:RequestHandler=(req:AuthenticatedRequest,res,next)=>{
   const count=Array.isArray(req.body?.messages)?req.body.messages.length:1;
   const result=batchBudget.take(req.auth!.userId,Math.max(1,count));

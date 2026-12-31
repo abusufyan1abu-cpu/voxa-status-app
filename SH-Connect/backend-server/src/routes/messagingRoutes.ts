@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import express from 'express';
-import multer from 'multer';
 import { z } from 'zod';
 import { config,isEmailConfigured } from '../config/env.js';
 import { pool } from '../db/pool.js';
@@ -13,7 +12,9 @@ import {groupManagementRouter} from './groupManagementRoutes.js';
 import {deleteOwnMessage} from '../services/messageDeletion.js';
 import {groupToolsRouter} from './groupToolsRoutes.js';
 import {groupCallRouter} from './groupCallRoutes.js';
-import {broadcastGuard,uploadGuard} from '../middleware/trafficGuard.js';
+import {broadcastGuard,uploadGuard,admitLargeMediaDownload} from '../middleware/trafficGuard.js';
+import {mediaUploadParser,cleanupUploadedFile,uploadedFileSignal} from '../services/mediaUploadPolicy.js';
+import {stageMediaBytes,streamMediaBytes} from '../services/mediaByteStream.js';
 import {assertMediaCapacity} from '../services/mediaCapacity.js';
 import { callIceConfiguration } from '../services/turnService.js';
 
@@ -1196,15 +1197,9 @@ messagingRouter.put('/devices/push-token', async (req: AuthenticatedRequest, res
 });
 
 // Media stays encrypted in temporary storage. Only conversation members can retrieve it.
-const encryptedUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:20*1024*1024,files:1,fields:1,parts:2,fieldSize:4096}});
-messagingRouter.post('/media/upload',uploadGuard,(req,res,next)=>{
-  encryptedUpload.single('file')(req,res,error=>{
-    if (error) {res.status(400).json({message:'Choose a file up to 20 MB.'}); return;}
-    next();
-  });
-},async(req:AuthenticatedRequest,res)=>{
+messagingRouter.post('/media/upload',uploadGuard,mediaUploadParser(true),async(req:AuthenticatedRequest,res)=>{
   const conversation=z.string().uuid().safeParse(req.body?.conversationId);
-  if (!conversation.success || !req.file?.buffer || !await isConversationMember(req.auth!.userId,conversation.data)) {
+  if (!conversation.success || !req.file?.path || req.file.size<16 || !await isConversationMember(req.auth!.userId,conversation.data)) {
     res.status(403).json({message:'Select a conversation you belong to.'});
     return;
   }
@@ -1212,19 +1207,21 @@ messagingRouter.post('/media/upload',uploadGuard,(req,res,next)=>{
   try {
     await client.query('BEGIN');
     await assertMediaCapacity(client,req.auth!.userId,req.file.size);
-    const saved=await client.query('INSERT INTO encrypted_media(owner_user_id,conversation_id,ciphertext) VALUES($1,$2,$3) RETURNING id',
-      [req.auth!.userId,conversation.data,req.file.buffer]);
+    await stageMediaBytes(client,req.file.path,req.file.size,uploadedFileSignal(req));
+    const saved=await client.query('INSERT INTO encrypted_media(owner_user_id,conversation_id,ciphertext) SELECT $1,$2,bytes FROM pg_temp.zequ_upload_payload RETURNING id',
+      [req.auth!.userId,conversation.data]);
     await client.query('COMMIT');
     res.status(201).json({storageKey:saved.rows[0].id,remoteUrl:'/api/v1/media/'+saved.rows[0].id,sizeBytes:req.file.size});
-  } catch {await client.query('ROLLBACK').catch(()=>{});res.status(503).json({message:'Temporary media storage is busy or full. Please retry later.'});}finally{client.release();}
+  } catch {await client.query('ROLLBACK').catch(()=>{});if(!res.destroyed)res.status(503).json({message:'Temporary media storage is busy or full. Please retry later.'});}finally{client.release();await cleanupUploadedFile(req);}
 });
 
 messagingRouter.get('/media/:id',async(req:AuthenticatedRequest,res)=>{
   const id=z.string().uuid().safeParse(req.params.id);
   if (!id.success) {res.sendStatus(404); return;}
-  const media=await pool.query('SELECT conversation_id,ciphertext,view_once,message_id,owner_user_id FROM encrypted_media WHERE id=$1 AND expires_at>NOW()',[id.data]);
+  const media=await pool.query('SELECT conversation_id,octet_length(ciphertext) AS size,view_once,message_id,owner_user_id FROM encrypted_media WHERE id=$1 AND expires_at>NOW()',[id.data]);
   const row=media.rows[0];
   if (!row || !await isConversationMember(req.auth!.userId,row.conversation_id)) {res.sendStatus(404); return;}
+  if(!admitLargeMediaDownload(req,res,row.size))return;
   if(row.view_once&&row.owner_user_id!==req.auth!.userId){
     const token=req.header('x-voxa-view-token');
     if(!token||!/^[a-f0-9]{64}$/.test(token)){res.status(403).json({message:'Open this View Once message from its chat.'});return;}
@@ -1233,5 +1230,5 @@ messagingRouter.get('/media/:id',async(req:AuthenticatedRequest,res)=>{
       [row.message_id,req.auth!.userId,crypto.createHash('sha256').update(token).digest('hex')]);
     if(!access.rowCount){res.status(410).json({message:'View Once media is no longer available.'});return;}
   }
-  res.set('Cache-Control','private, no-store').type('application/octet-stream').send(row.ciphertext);
+  const client=await pool.connect();try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');res.set('Cache-Control','private, no-store').type('application/octet-stream');await streamMediaBytes(req,res,client,'chat',id.data,row.size);await client.query('COMMIT');}catch{await client.query('ROLLBACK').catch(()=>{});if(res.headersSent)res.destroy();else if(!res.destroyed)res.status(503).json({message:'Media is temporarily unavailable. Retry shortly.'});}finally{client.release();}
 });

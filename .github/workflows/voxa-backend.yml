@@ -13,6 +13,23 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: zequ_test
+          POSTGRES_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}-ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U zequ_test -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ZEQU_ISOLATED_TEST_DATABASE: '1'
+      ZEQU_TEST_DATABASE_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}-ci-only
     defaults:
       run:
         working-directory: SH-Connect/backend-server
@@ -27,6 +44,8 @@ jobs:
       - run: npm run build
       - run: npm run test:auth
       - run: npm run test:status
+      - run: npm run test:security
+      - run: npm run test:media
 
   image:
     needs: verify

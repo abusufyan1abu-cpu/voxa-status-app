@@ -5,12 +5,10 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import express from 'express';
-import { PGlite } from '@electric-sql/pglite';
-import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import {testPostgres} from './testPostgres.js';
 
 test('status text, photo and video enforce the publication audience and media access', async t => {
-  const pg = await PGlite.create({extensions:{pgcrypto}});
+  const native=await testPostgres(),pg=native.db,socket=native.socket;
   const schema = await readFile(new URL('../../database/schema.sql',import.meta.url),'utf8');
   await pg.exec(schema.replace(/^ALTER TABLE status_updates ADD COLUMN IF NOT EXISTS .*;$/gm,''));
   const migration = await readFile(new URL('../../database/migrations/002_status_audience_and_media.sql',import.meta.url),'utf8');
@@ -32,15 +30,13 @@ test('status text, photo and video enforce the publication audience and media ac
       [owner,id,`Contact ${index}`,String(index).repeat(64)]);
   }
 
-  const socket = new PGLiteSocketServer({db:pg,host:'127.0.0.1',port:0});
-  await socket.start();
-  process.env.DATABASE_URL = `postgresql://postgres:postgres@${socket.getServerConn()}/postgres`;
+  process.env.DATABASE_URL = native.connectionString;
   process.env.JWT_ACCESS_SECRET = randomUUID()+randomUUID();
   process.env.NODE_ENV='test';
   const { statusRouter } = await import('../src/routes/statusRoutes.js');
   const { issueAccessToken } = await import('../src/middleware/auth.js');
   const { pool } = await import('../src/db/pool.js');
-  pool.options.max=1; // PGlite socket accepts one database connection.
+  pool.options.max=2;
   const app = express();
   app.use(express.json());
   app.use('/api/v1',statusRouter);
