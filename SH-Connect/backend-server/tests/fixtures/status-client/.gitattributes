@@ -1,0 +1,2 @@
+# Preserve the exact exported client bytes across Windows/Linux checkouts.
+src/** -text

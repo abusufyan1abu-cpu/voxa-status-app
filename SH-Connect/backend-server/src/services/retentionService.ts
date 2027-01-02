@@ -15,6 +15,12 @@ export async function purgeExpiredData(): Promise<void> {
     await pool.query("UPDATE group_call_participants SET state='left',left_at=NOW() WHERE state='joined' AND last_seen_at<NOW()-INTERVAL '2 minutes'");
     await pool.query("UPDATE group_calls SET state='ended',ended_at=NOW() WHERE state='active' AND NOT EXISTS(SELECT 1 FROM group_call_participants p WHERE p.call_id=group_calls.id AND p.state='joined')");
     await pool.query('DELETE FROM status_updates WHERE expires_at<=NOW()');
+    // Optional additive migration: old production installations keep their current cleanup.
+    const encryptedStatus=await pool.query<{table:string|null}>("SELECT to_regclass('public.status_updates_v2')::text AS table");
+    if(encryptedStatus.rows[0]?.table){
+      await pool.query('DELETE FROM status_updates_v2 WHERE expires_at<=NOW()');
+      await pool.query('DELETE FROM status_e2ee_intents WHERE expires_at<=NOW()');
+    }
     await pool.query(`DELETE FROM messages m WHERE m.expires_at<=NOW()
       OR (m.created_at<NOW()-INTERVAL '7 days'
         AND EXISTS(SELECT 1 FROM message_delivery_receipts r WHERE r.message_id=m.id AND r.status IN('pending','sent')))

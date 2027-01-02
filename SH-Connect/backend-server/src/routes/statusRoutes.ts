@@ -27,7 +27,7 @@ export const statusVisible = `s.expires_at > NOW()
        SELECT 1 FROM privacy_contact_exceptions inc WHERE inc.user_id = s.user_id AND inc.rule_type = 'status' AND inc.mode = 'include' AND inc.target_user_id = $1)))))`;
 const statusAudienceSchema = z.object({ scope: z.enum(['contacts', 'except', 'only_with']), ids: z.array(z.string().uuid()).max(100) });
 
-async function readStatusAudience(client: PoolClient, userId: string) {
+export async function readStatusAudience(client: PoolClient, userId: string) {
   const pref = await client.query<{ status_scope: 'contacts' | 'except' | 'only_with' }>(
     'SELECT status_scope FROM user_privacy_settings WHERE user_id=$1', [userId]);
   const scope = pref.rows[0]?.status_scope ?? 'contacts';
@@ -114,7 +114,9 @@ statusRouter.get('/status', async (req: AuthenticatedRequest, res) => {
   res.json({ statuses: rows.rows });
 });
 
-statusRouter.post('/status',uploadGuard,mediaUploadParser(false,STATUS_PHOTO_MAX_BYTES), async (req: AuthenticatedRequest, res) => {
+statusRouter.post('/status',(req,res,next)=>{
+  if(process.env.ZEQU_STATUS_E2EE_REQUIRED==='true'){res.status(426).json({code:'STATUS_E2EE_UPGRADE_REQUIRED',message:'Update ZEQU to share an encrypted Status. Plaintext publication is disabled.'});return;}next();
+},uploadGuard,mediaUploadParser(false,STATUS_PHOTO_MAX_BYTES), async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     mediaType: z.enum(['text', 'image', 'video']),
     textContent: z.string().trim().max(700).optional(),

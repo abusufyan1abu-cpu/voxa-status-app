@@ -1,3 +1,4 @@
+import {statusV2Summaries} from '../services/statusV2Summary.js';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import express from 'express';
@@ -451,7 +452,8 @@ messagingRouter.get('/conversations', async (req: AuthenticatedRequest, res) => 
      ORDER BY "lastMessageAt" DESC NULLS LAST`,
     [req.auth!.userId]
   );
-  res.json({ conversations: rows.rows });
+  const encryptedStatus=await statusV2Summaries(req.auth!.userId,req.auth!.deviceId,rows.rows.map(row=>row.peerUserId).filter(Boolean));
+  res.json({ conversations: rows.rows.map(row=>({...row,hasStatus:row.hasStatus||encryptedStatus.has(row.peerUserId)})) });
 });
 
 // Presence and latest visible status for a participant in a direct chat.
@@ -464,7 +466,7 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
 
   try {
     const result = await pool.query(
-      `SELECT p.online_status, p.last_seen_at,p.presence_expires_at, privacy.online_scope,
+      `SELECT u.id AS "userId",p.online_status, p.last_seen_at,p.presence_expires_at, privacy.online_scope,
          ${visibleProfilePhoto} AS "avatarUrl", p.full_name AS "fullName",
          CASE WHEN EXISTS (SELECT 1 FROM user_contacts uc WHERE uc.owner_user_id=$1 AND uc.contact_user_id=u.id)
            THEN u.phone_e164 END AS "phoneE164",
@@ -495,12 +497,14 @@ messagingRouter.get('/conversations/:id/presence', async (req: AuthenticatedRequ
       [req.auth!.userId, conversation.data]
     );
     const peer = result.rows[0];
+    const encryptedStatus=peer?(await statusV2Summaries(req.auth!.userId,req.auth!.deviceId,[peer.userId])).get(peer.userId):undefined;
+    const useEncrypted=encryptedStatus&&(!peer.statusAt||Date.parse(encryptedStatus.createdAt)>Date.parse(peer.statusAt));
     res.json({
       online: peer?.online_status === 'online' && Date.parse(peer.presence_expires_at)>Date.now()
         && (peer.last_seen_allowed || peer.online_scope === 'everyone'),
       lastSeenAt: peer?.last_seen_allowed ? peer.last_seen_at : null,
       profile: peer ? { avatarUrl: peer.avatarUrl, fullName: peer.fullName, phoneE164: peer.phoneE164 } : null,
-      status: peer?.statusAt ? { type: peer.statusType, text: peer.statusText, createdAt: peer.statusAt } : null,
+      status: useEncrypted ? {id:encryptedStatus.id,type:encryptedStatus.mediaType,text:"Encrypted Status",createdAt:encryptedStatus.createdAt,encryptionVersion:2} : peer?.statusAt ? { type: peer.statusType, text: peer.statusText, createdAt: peer.statusAt } : null,
     });
   } catch {
     res.status(503).json({ message: 'Presence unavailable.' });

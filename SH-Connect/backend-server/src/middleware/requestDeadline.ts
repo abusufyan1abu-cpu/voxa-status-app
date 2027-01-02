@@ -12,8 +12,8 @@ function drainRejectedBody(req:Parameters<RequestHandler>[0],maxBytes:number){
 }
 
 export const requestDeadline:RequestHandler=(req,res,next)=>{
-  const upload=req.method==='POST'&&/^\/api\/v1\/(media\/upload|status)$/.test(req.path)&&/^multipart\/form-data(?:;|$)/i.test(req.headers['content-type']??'');
-  const download=req.method==='GET'&&/^\/api\/v1\/(media\/[a-f0-9-]{36}|status\/[a-f0-9-]{36}\/media)$/i.test(req.path);
+  const upload=req.method==='POST'&&/^\/api\/v1\/(media\/upload|status(?:\/v2\/publish)?)$/.test(req.path)&&/^multipart\/form-data(?:;|$)/i.test(req.headers['content-type']??'');
+  const download=req.method==='GET'&&/^\/api\/v1\/(media\/[a-f0-9-]{36}|status\/(?:v2\/)?[a-f0-9-]{36}\/media)$/i.test(req.path);
   const timer=setTimeout(()=>{req.destroy();res.destroy();},upload||download?MEDIA_TRANSFER_TIMEOUT_MS:120_000);timer.unref();
   res.once('close',()=>clearTimeout(timer));res.once('finish',()=>{clearTimeout(timer);drainRejectedBody(req,upload?ENCRYPTED_MEDIA_MAX_BYTES+32*1024:2*1024*1024+16*1024);});next();
 };

@@ -44,6 +44,7 @@ jobs:
       - run: npm run build
       - run: npm run test:auth
       - run: npm run test:status
+      - run: npm run test:status:e2ee
       - run: npm run test:security
       - run: npm run test:media
 

@@ -1,0 +1,9 @@
+{
+  "source": "Existing mobile-app modules, exported without edits for backend CI",
+  "exportedAt": "2027-01-02T06:15:26.045Z",
+  "files": {
+    "src/crypto/voxaE2eeProtocol.ts": "e3d4c26f66b970c872949675803f480a62a88858b27234d41fa7213e9e6be4e7",
+    "src/services/statusEncryptedContent.ts": "5d1dcb2e5ed25d38fee1ff6df184dd86bd26c6f47271f0e847616470ad6ccc97",
+    "src/services/statusV2Client.ts": "58e732ce2b51940ec6397546dd283187dfd1e837c784fafce8578970e5588d2e"
+  }
+}

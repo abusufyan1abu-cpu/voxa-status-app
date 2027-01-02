@@ -1,4 +1,4 @@
-import {hasSessionRevocationSchema} from './services/securityReadiness.js';
+import {hasSessionRevocationSchema,hasStatusEncryptionSchema} from './services/securityReadiness.js';
 import {STATUS_PHOTO_MAX_BYTES,STATUS_VIDEO_MAX_BYTES,STATUS_VIDEO_MAX_DURATION_MS} from './services/statusMediaPolicy.js';
 import {createSupportRouter} from './routes/supportRoutes.js';
 import 'express-async-errors';
@@ -15,6 +15,7 @@ import { authRouter } from './routes/authRoutes.js';
 import { messagingRouter } from './routes/messagingRoutes.js';
 import { settingsRouter } from './routes/settingsRoutes.js';
 import { statusRouter } from './routes/statusRoutes.js';
+import {statusV2Router} from './routes/statusV2Routes.js';
 import { initFirebasePushOnly,isPushConfigured } from './services/pushService.js';
 import {startSharedRevocation} from './socket/sharedRevocation.js';
 import {configureAppCheckMonitoring} from './middleware/appCheckMonitor.js';
@@ -29,6 +30,7 @@ import {MEDIA_TRANSFER_TIMEOUT_MS,MEDIA_VIDEO_MAX_BYTES,ENCRYPTED_MEDIA_MAX_BYTE
 const app = express();
 let mediaStoreReady=false;
 let sessionSchemaReady=false;
+let statusEncryptionSchemaReady=false;
 app.set('trust proxy', process.env.RENDER==='true'?1:false);
 
 app.use(helmet());
@@ -59,16 +61,19 @@ const otpLimiter = rateLimit({
 let healthCheck:Promise<boolean>|null=null;
 let lastHealth={at:0,ok:false};
 app.get('/health', async (_req, res) => {
-  if(Date.now()-lastHealth.at>5000&&!healthCheck)healthCheck=checkDatabaseHealth().then(async ok=>{mediaStoreReady=false;if(ok){try{const permission=await pool.query<{allowed:boolean}>("SELECT has_database_privilege(current_user,current_database(),'TEMP') AS allowed");mediaStoreReady=permission.rows[0]?.allowed===true;}catch{}}sessionSchemaReady=ok&&await hasSessionRevocationSchema(pool);lastHealth={at:Date.now(),ok};return ok;}).finally(()=>{healthCheck=null;});
+  if(Date.now()-lastHealth.at>5000&&!healthCheck)healthCheck=checkDatabaseHealth().then(async ok=>{mediaStoreReady=false;if(ok){try{const permission=await pool.query<{allowed:boolean}>("SELECT has_database_privilege(current_user,current_database(),'TEMP') AS allowed");mediaStoreReady=permission.rows[0]?.allowed===true;}catch{}}sessionSchemaReady=ok&&await hasSessionRevocationSchema(pool);statusEncryptionSchemaReady=ok&&await hasStatusEncryptionSchema(pool);lastHealth={at:Date.now(),ok};return ok;}).finally(()=>{healthCheck=null;});
   const dbOk=healthCheck?await healthCheck:lastHealth.ok;
-  res.status(dbOk&&mediaStoreReady&&sessionSchemaReady ? 200 : 503).json({
+  const statusEncryptionConfigured=process.env.ZEQU_STATUS_E2EE_ENABLED==='true'||process.env.ZEQU_STATUS_E2EE_SCHEMA==='true';
+  const healthy=dbOk&&mediaStoreReady&&sessionSchemaReady&&(!statusEncryptionConfigured||statusEncryptionSchemaReady);
+  res.status(healthy ? 200 : 503).json({
     service: 'voxa-backend',
-    status: dbOk&&mediaStoreReady&&sessionSchemaReady ? 'ok' : 'degraded',
+    status: healthy ? 'ok' : 'degraded',
     authentication: 'email-only',
     clientFeatures: {statusViewerList:1,accountMetadata:1,supportMessages:isEmailConfigured()?1:0},
     mediaPolicy:{streamingReady:mediaStoreReady,videoMaxBytes:MEDIA_VIDEO_MAX_BYTES,encryptedMaxBytes:ENCRYPTED_MEDIA_MAX_BYTES},
     sessionRevocationSchemaReady:sessionSchemaReady,
     statusMediaPolicy:{photoMaxBytes:STATUS_PHOTO_MAX_BYTES,videoMaxBytes:STATUS_VIDEO_MAX_BYTES,videoMaxDurationMs:STATUS_VIDEO_MAX_DURATION_MS},
+    statusEncryption:{version:2,schemaReady:statusEncryptionSchemaReady,publishingEnabled:statusEncryptionSchemaReady&&process.env.ZEQU_STATUS_E2EE_ENABLED==='true',legacyPublishingAllowed:process.env.ZEQU_STATUS_E2EE_REQUIRED!=='true'},
     revision:process.env.RENDER_GIT_COMMIT?.slice(0,12)??null,
     emailConfigured: isEmailConfigured(),
     pushConfigured: isPushConfigured(),
@@ -92,6 +97,7 @@ app.use('/api/admin/login',rateLimit({windowMs:15*60*1000,max:10,standardHeaders
 app.use('/api/v1', settingsRouter);
 app.use('/api/v1', createSupportRouter());
 app.use('/api/v1', statusRouter);
+app.use('/api/v1', statusV2Router);
 app.use('/api/v1', messagingRouter);
 app.use('/api/admin', adminRouter);
 app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{

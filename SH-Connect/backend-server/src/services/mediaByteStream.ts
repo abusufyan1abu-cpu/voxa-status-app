@@ -23,8 +23,8 @@ export async function stageMediaBytes(client:PoolClient,path:string,size:number,
 }
 
 /** Fetch bytea slices with client backpressure; never return a 100 MB row to Node. */
-export async function streamMediaBytes(req:Request,res:Response,client:PoolClient,kind:'chat'|'status',id:string,size:number,start=0,end=size-1){
-  const column=kind==='chat'?'ciphertext':'status_media_bytes',table=kind==='chat'?'encrypted_media':'status_updates';
+export async function streamMediaBytes(req:Request,res:Response,client:PoolClient,kind:'chat'|'status'|'status-v2',id:string,size:number,start=0,end=size-1){
+  const column=kind==='chat'?'ciphertext':kind==='status-v2'?'media_bytes':'status_media_bytes',table=kind==='chat'?'encrypted_media':kind==='status-v2'?'status_updates_v2':'status_updates';
   const stop=new AbortController(),onClose=()=>{if(!res.writableFinished)stop.abort();};
   res.once('close',onClose);const timer=setTimeout(()=>{stop.abort();res.destroy();},MEDIA_TRANSFER_TIMEOUT_MS);timer.unref();
   try{

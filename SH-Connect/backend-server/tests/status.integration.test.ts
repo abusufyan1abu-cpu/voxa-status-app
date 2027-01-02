@@ -132,4 +132,18 @@ test('status text, photo and video enforce the publication audience and media ac
   assert.equal((await request(owner,`/${selectedStatus}/viewers`)).status,404);assert.equal((await request(selected,`/${selectedStatus}/view`,{method:'POST'})).status,404);
   await pg.query('UPDATE status_updates SET expires_at=NOW()-interval \'1 second\' WHERE id=$1',[photo]);
   assert.equal((await request(selected,`/${photo}/media`)).status,404);
+  // Three-account regression: both saved contacts' new updates must be visible back to the owner.
+  // Keep publication-time audience privacy; do not broaden access based on a viewer's address book.
+  const brothersStatuses:string[]=[];
+  for(const [index,author] of [selected,other].entries()){
+    await pg.query('INSERT INTO user_contacts(owner_user_id,contact_user_id,saved_name,phone_sha256) VALUES($1,$2,$3,$4)',[author,owner,'Saved family contact',String(index+5).repeat(64)]);
+    assert.equal((await request(author,'/audience',json('PUT',{scope:'contacts',ids:[]}))).status,200);
+    const resolvedAudience=await (await request(author,'/audience')).json();
+    assert.ok(resolvedAudience.contacts.some((contact:{id:string})=>contact.id===owner));
+    brothersStatuses.push(await getId(await request(author,'',json('POST',{mediaType:'text',textContent:'Family fixture '+index,expectedAudience:expected('contacts',[])}))));
+  }
+  const familyFeed=await listing(owner);
+  for(const id of brothersStatuses)assert.ok(familyFeed.has(id),'A saved eligible author\u2019s active Status must appear in the recipient feed');
+  const outsiderFeed=await listing(stranger);
+  for(const id of brothersStatuses)assert.equal(outsiderFeed.has(id),false,'Unrelated viewers must not gain access through the refresh fix');
 });

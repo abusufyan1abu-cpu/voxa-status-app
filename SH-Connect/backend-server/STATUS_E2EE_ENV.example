@@ -1,0 +1,8 @@
+# Non-secret rollout switches. All are OFF by default.
+# Add migration011/public-key registration without rejecting older Status publishers:
+ZEQU_STATUS_E2EE_SCHEMA=false
+# Allow compatible devices to publish/read encrypted v2 alongside legacy clients:
+ZEQU_STATUS_E2EE_ENABLED=false
+# Separate, later enforcement switch. Keep false while old installed APKs are supported.
+# true rejects legacy publication; it never converts old plaintext to E2EE.
+ZEQU_STATUS_E2EE_REQUIRED=false
